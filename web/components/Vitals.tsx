@@ -12,10 +12,12 @@ import { useEffect } from 'react'
    the marks; this reads them.
 
    Sent once: when the tab is hidden (the reliable moment), or two seconds
-   after dash:synced so the first poll's repaint is inside the measurement,
-   or after a minute for a sync that never finishes. The fixed 20 s used
-   before cut a first-visit bootstrap short and reported synced as null.
-   Renders nothing. */
+   after BOTH dash:synced and dash:polled -- the replica is current only once
+   the first poll has applied its answer, and that poll is a cold function
+   (3.2 s seen 2026-12-08) so a repaint it causes must still be inside the
+   measurement -- or after a minute for a sync that never finishes. The fixed
+   20 s used before cut a first-visit bootstrap short and reported synced as
+   null. Renders nothing. */
 type LcpEntry = PerformanceEntry & { size?: number; url?: string; element?: Element | null }
 type LcpCandidate = { t: number; size: number; el: string }
 
@@ -33,9 +35,16 @@ export function Vitals() {
     const trail: LcpCandidate[] = []
     let sent = false
     const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+    // LCP is not reported for a page that starts in a background tab; this
+    // tells a zero from a measurement that never happened.
+    const visibleAtStart = document.visibilityState === 'visible'
     const mark = (name: string) => {
       const m = performance.getEntriesByName(name, 'mark')[0]
       return m ? Math.round(m.startTime) : null
+    }
+    const detail = (name: string): unknown => {
+      const m = performance.getEntriesByName(name, 'mark')[0] as (PerformanceMark & { detail?: unknown }) | undefined
+      return m?.detail ?? null
     }
 
     const send = () => {
@@ -49,9 +58,12 @@ export function Vitals() {
         lcpTrail: trail.slice(-4),
         transferBytes: nav?.transferSize ?? null,
         decodedBytes: nav?.decodedBodySize ?? null,
+        visibleAtStart,
         replica: mark('dash:replica:hit') !== null ? 'hit' : mark('dash:replica:miss') !== null ? 'miss' : null,
         painted: mark('dash:painted'),
         synced: mark('dash:synced'),
+        polled: mark('dash:polled'),
+        poll: detail('dash:polled'),
       })
       try {
         navigator.sendBeacon('/api/vitals', new Blob([body], { type: 'application/json' }))
@@ -75,9 +87,11 @@ export function Vitals() {
 
     let settle: number | null = null
     let markObserver: PerformanceObserver | null = null
+    const seen = new Set<string>()
     try {
       markObserver = new PerformanceObserver((list) => {
-        if (!list.getEntries().some((e) => e.name === 'dash:synced')) return
+        for (const e of list.getEntries()) seen.add(e.name)
+        if (!seen.has('dash:synced') || !seen.has('dash:polled')) return
         markObserver?.disconnect()
         settle = window.setTimeout(send, 2_000)
       })

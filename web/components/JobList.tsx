@@ -160,6 +160,9 @@ export function JobList() {
   const verifyMisses = useRef(0)
   const bootstrapRef = useRef<() => Promise<void>>()
   const pollRef = useRef<(force?: boolean) => Promise<void>>()
+  // The first poll after boot is when the replica is CURRENT, not merely
+  // loaded; Vitals.tsx closes its measurement after it. Marked once.
+  const firstPollMarked = useRef(false)
 
   const [phase, setPhase] = useState<Phase>('booting')
   const [doneViews, setDoneViews] = useState<ReadonlySet<ViewKey>>(() => new Set())
@@ -351,24 +354,33 @@ export function JobList() {
   bootstrapRef.current = bootstrap
 
   /* ── Poll: replay the change log ──────────────────────────────────────── */
+  const markPolled = useCallback((detail: Record<string, unknown>) => {
+    if (firstPollMarked.current) return
+    firstPollMarked.current = true
+    try { performance.mark('dash:polled', { detail }) } catch { performance.mark('dash:polled') }
+  }, [])
+
   const poll = useCallback(async (force = false) => {
     if (!completeRef.current || !cursorRef.current || pollBusy.current) return
     if (!force && document.visibilityState !== 'visible') return
     pollBusy.current = true
     const gen = bootGen.current
     const alive = () => gen === bootGen.current && completeRef.current
+    let applied = 0, dropped = 0
     try {
       let verify = Date.now() - lastVerify.current >= (verifyMisses.current ? VERIFY_RETRY_MS : VERIFY_EVERY_MS)
       for (let batch = 0; batch < MAX_BATCHES_PER_POLL; batch++) {
         const sp = new URLSearchParams({ cursor: cursorRef.current! })
         if (verify) sp.set('counts', '1')
         const res = await fetch(`/api/jobs/changes?${sp}`, { cache: 'no-store' })
-        if (!res.ok) return
+        if (!res.ok) { markPolled({ ok: false, status: res.status }); return }
         const body = await res.json() as ChangesBody
         if (!alive()) return
         if (body.reset) { void bootstrapRef.current?.(); return }
         const { upserts, removed } = splitChanges(body.rows ?? [])
         if (upserts.length || removed.length) {
+          applied += upserts.length
+          dropped += removed.length
           groupsRef.current = applyChanges(groupsRef.current, upserts, removed)
           updateJobs(() => compose())
         }
@@ -396,14 +408,16 @@ export function JobList() {
         if (!body.more) break
       }
       setLastSynced(new Date().toISOString())
+      markPolled({ ok: true, rows: applied, removed: dropped })
       persistSoon()
     } catch {
       // A transient failure should not flash an error or disturb rows; the
       // next tick retries from the same cursor.
+      markPolled({ ok: false })
     } finally {
       pollBusy.current = false
     }
-  }, [compose, persistSoon, updateJobs])
+  }, [compose, markPolled, persistSoon, updateJobs])
   pollRef.current = poll
 
   /* ── Boot ─────────────────────────────────────────────────────────────── */
