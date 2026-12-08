@@ -49,17 +49,29 @@ async function widenToSiblings(
   const headers = { apikey: key, Authorization: `Bearer ${key}` }
   const fail = (note: string) => ({ ids, added: 0, note })
 
-  const seedRes = await fetch(
-    `${url}/rest/v1/jobs?id=${encodeURIComponent(idFilter(ids))}&select=id,target_key,norm_key`,
+  // cluster_id is the third identity: the write-time resolver's answer
+  // (scripts/resolve_clusters.mjs). Projects without the column answer 400,
+  // and the seed read is retried without it.
+  let seedRes = await fetch(
+    `${url}/rest/v1/jobs?id=${encodeURIComponent(idFilter(ids))}&select=id,target_key,norm_key,cluster_id`,
     { headers, cache: 'no-store' }
   )
+  if (seedRes.status === 400) {
+    seedRes = await fetch(
+      `${url}/rest/v1/jobs?id=${encodeURIComponent(idFilter(ids))}&select=id,target_key,norm_key`,
+      { headers, cache: 'no-store' }
+    )
+  }
   if (!seedRes.ok) return fail(`seed-read-${seedRes.status}`)
   const seeds = parseJson(await seedRes.text())
   if (!Array.isArray(seeds) || !seeds.length) return fail('no-seed-rows')
 
   const { targetKeys, normKeys } = siblingIdentities(seeds)
+  const clusterKeys = [...new Set(
+    seeds.map((r: any) => String(r?.cluster_id ?? '').trim()).filter((v: string) => v && JOB_ID.test(v)),
+  )] as string[]
   const found: { id: string }[] = []
-  for (const [column, values] of [['target_key', targetKeys], ['norm_key', normKeys]] as const) {
+  for (const [column, values] of [['target_key', targetKeys], ['norm_key', normKeys], ['cluster_id', clusterKeys]] as const) {
     if (!values.length) continue
     const res = await fetch(
       `${url}/rest/v1/jobs?${column}=in.${encodeURIComponent(pgList(values))}&select=id`,

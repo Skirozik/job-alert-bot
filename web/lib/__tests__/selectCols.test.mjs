@@ -48,13 +48,15 @@ for (const rel of schemas) {
     `missing: ${missing.join(', ')} — this persona would 400 and render empty`)
 }
 
-// suggested_resume is the one divergent column, so it must NOT be in the base
+// suggested_resume and cluster_id are the divergent columns, so neither may be in the base
 check('suggested_resume is NOT in COLS_BASE', !cols.includes('suggested_resume'),
   'only the original schema has it; it belongs in COLS_FULL with a fallback')
-check('COLS_FULL adds it on top of the base',
-  /const COLS_FULL = `\$\{COLS_BASE\},suggested_resume`/.test(src))
+check('cluster_id is NOT in COLS_BASE', !cols.includes('cluster_id'),
+  'only projects that ran 20261214_job_events_and_clusters.sql have it')
+check('COLS_FULL adds the optional columns on top of the base',
+  /const COLS_FULL = `\$\{COLS_BASE\},suggested_resume,cluster_id`/.test(src))
 check('suggested_resume is declared optional, so a 42703 naming it is retried without it',
-  /OPTIONAL_COLS[^\n]*=\s*\[\s*'suggested_resume'\s*\]/.test(src)
+  /OPTIONAL_COLS[^\n]*=\s*\[\s*'suggested_resume',\s*'cluster_id'\s*\]/.test(src)
   && src.includes('missingColumn(detail)') && src.includes('dropColumn(query, col)'),
   'without the retry, User A and User C get an empty dashboard')
 

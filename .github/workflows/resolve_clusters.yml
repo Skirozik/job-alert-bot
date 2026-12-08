@@ -1,0 +1,63 @@
+name: Resolve duplicate clusters
+
+# Every ten minutes, cluster the postings inserted since the last run and
+# write jobs.cluster_id (web/scripts/resolve_clusters.mjs). The dashboard
+# then groups by that column instead of re-matching every row on every open.
+#
+# Scheduled runs WRITE. A manual run is a dry run unless `apply` is set, and
+# `full` re-reads the whole working set (the one-time backfill after the
+# migration, or a repair). On a project that has not run
+# migrations/20261214_job_events_and_clusters.sql the script exits 0 with a
+# message, so this schedule is harmless there.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 'Re-read the whole working set (backfill / repair)'
+        required: false
+        type: boolean
+        default: false
+      apply:
+        description: 'WRITE cluster ids? Leave false for a dry run you can read first.'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: resolve-clusters
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --prefix web
+
+      - name: Resolve clusters
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+          FULL: ${{ inputs.full }}
+        run: |
+          set -euo pipefail
+          flags=""
+          [ "$APPLY" = "true" ] && flags="$flags --apply"
+          [ "$FULL" = "true" ] && flags="$flags --full"
+          node web/scripts/resolve_clusters.mjs $flags

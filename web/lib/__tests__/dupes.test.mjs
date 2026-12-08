@@ -19,7 +19,7 @@ const compiled = ts.transpileModule(src, {
   },
 }).outputText
 const mod = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
-const { canonicalTargetKey, groupNearDuplicates, mergeGroupedJobs, mergeIncoming } = mod
+const { canonicalTargetKey, groupNearDuplicates, mergeGroupedJobs, mergeIncoming, assignClusters, planClusterWrites } = mod
 
 let pass = 0, fail = 0
 const check = (name, condition, detail = '') => {
@@ -344,6 +344,50 @@ console.log('\n-- mergeIncoming regroups only what the batch can touch --')
   const stale = mergeIncoming([applied], [{ ...acme, status: 'new' }])
   check('a stale "new" for a known id does not undo a more advanced status',
     stale.length === 1 && stale[0].status === 'applied')
+}
+
+console.log('\n-- cluster ids: resolved at write time, honoured at read time --')
+{
+  // Two rows nothing below would pair (different companies, different cities)
+  // but which the resolver has already settled as one posting.
+  const a = job({ id: 'linkedin:20', company: 'Northwind', location: 'Denver, CO',
+                  url: 'https://www.linkedin.com/jobs/view/nw-20', cluster_id: 'gh:21' })
+  const b = job({ id: 'gh:21', company: 'Contoso', location: 'Miami, FL',
+                  apply_url: 'https://jobs.ashbyhq.com/contoso/bbbb1111-2222-3333-4444-555566667777', cluster_id: 'gh:21' })
+  const c = job({ id: 'gh:22', company: 'Fabrikam', location: 'Austin, TX',
+                  apply_url: 'https://jobs.ashbyhq.com/fabrikam/cccc1111-2222-3333-4444-555566667777' })
+  const out = groupNearDuplicates([a, b, c])
+  check('rows sharing a cluster_id are grouped even when the matcher would not pair them',
+    out.length === 2 && out.find((g) => g.duplicates?.length === 1) !== undefined)
+  check('a row with no cluster_id is matched as before', out.find((g) => g.id === 'gh:22')?.duplicates === undefined)
+
+  const twinA = job({ id: 'linkedin:30', company: 'Graco', location: 'French Lake, MN',
+                      url: 'https://www.linkedin.com/jobs/view/ai-intern-at-graco-30',
+                      found_at: '2026-11-02T10:00:00.000000+00:00' })
+  const twinB = job({ id: 'gh:31', company: 'Graco', location: 'Dayton, MN',
+                      apply_url: 'https://graco.wd501.myworkdayjobs.com/en-US/graco_career/job/Dayton-Minnesota-USA-French-Lake/AI-Intern_R0023511-1',
+                      found_at: '2026-11-01T10:00:00.000000+00:00' })
+  const solo = job({ id: 'gh:32', company: 'Zeta Labs', location: 'Boston, MA',
+                     apply_url: 'https://jobs.ashbyhq.com/zeta/dddd1111-2222-3333-4444-555566667777' })
+  const assigned = assignClusters([twinA, twinB, solo])
+  check('the cluster key is the OLDEST member\'s id', assigned.get('linkedin:30') === 'gh:31' && assigned.get('gh:31') === 'gh:31')
+  check('a singleton gets null', assigned.get('gh:32') === null)
+  const later = job({ id: 'linkedin:33', company: 'Graco', location: 'French Lake, MN',
+                      url: 'https://www.linkedin.com/jobs/view/ai-intern-at-graco-33',
+                      found_at: '2026-11-03T10:00:00.000000+00:00' })
+  check('a newer member joining does not change the key',
+    assignClusters([twinA, twinB, later]).get('linkedin:33') === 'gh:31')
+
+  const plan = planClusterWrites([twinA, { ...twinB, cluster_id: 'gh:31' }, solo])
+  check('only rows whose stored value differs are written',
+    plan.changed === 1 && plan.writes.length === 1 && plan.writes[0].cluster_id === 'gh:31'
+    && plan.writes[0].ids.join() === 'linkedin:30')
+  check('clusters are counted once', plan.clusters === 1)
+  const stale = planClusterWrites([{ ...solo, cluster_id: 'gone:1' }])
+  check('a singleton with a stale key is cleared to null',
+    stale.writes.length === 1 && stale.writes[0].cluster_id === null && stale.writes[0].ids.join() === 'gh:32')
+  check('a second run plans nothing',
+    planClusterWrites([{ ...twinA, cluster_id: 'gh:31' }, { ...twinB, cluster_id: 'gh:31' }, solo]).changed === 0)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

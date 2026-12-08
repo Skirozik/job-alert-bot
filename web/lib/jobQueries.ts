@@ -31,10 +31,10 @@ if (typeof window !== 'undefined') {
  * kept in sync by hand.
  */
 export const COLS_BASE = 'id,title,company,location,url,tier,reason,status,found_at,apply_url,is_easy_apply,salary,logo_url'
-export const COLS_FULL = `${COLS_BASE},suggested_resume`
+export const COLS_FULL = `${COLS_BASE},suggested_resume,cluster_id`
 /** Columns a persona's schema may lack. A 42703 naming one of these is
  *  answered by retrying without it; anything else is a real error. */
-export const OPTIONAL_COLS: readonly string[] = ['suggested_resume']
+export const OPTIONAL_COLS: readonly string[] = ['suggested_resume', 'cluster_id']
 
 /** Swap `select=*` for the explicit list, leaving every other param alone. */
 export function slimSelect(query: string, cols: string): string {

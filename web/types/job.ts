@@ -55,6 +55,11 @@ export interface Job {
   // RULE: any column not present in ALL personas' schema.sql must be optional
   // here, or the drift stops degrading safely.
   suggested_resume?: SuggestedResume | null
+  // Optional for the same reason: written by web/scripts/resolve_clusters.mjs
+  // (migrations/20261214_job_events_and_clusters.sql) and absent on projects
+  // that have not run it. The id of the cluster's oldest member. Null or
+  // missing means "not clustered", never "a singleton for sure".
+  cluster_id?: string | null
   status: Status
   posted_at: string | null
   found_at: string

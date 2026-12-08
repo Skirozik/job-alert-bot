@@ -39,7 +39,7 @@ GitHub's own cron is best effort. Schedules set to 5, 10 and 20 minutes came in 
 ## The rest
 
 - An email digest of new matches goes out twice a day through [Resend](https://resend.com), and review jobs nobody touched in 45 days get archived.
-- `web/` is a password-protected Next.js dashboard on Vercel. Applied, Save and Dismiss sync live across devices, and one deployment serves several people, each reading their own database.
+- `web/` is a password-protected Next.js dashboard on Vercel. Applied, Save and Dismiss sync live across devices, and one deployment serves several people, each reading their own database. It opens on one page of one view and fetches the rest as you scroll or switch views, and a scheduled job clusters postings that are the same job across sources so each shows as one row.
 - Forks of the pipeline run for three other people (`scraper_user_a`, `scraper_user_b`, `scraper_user_c`), each with its own Supabase project, rubric and push topic.
 
 ## Running your own
@@ -60,7 +60,7 @@ GitHub's own cron is best effort. Schedules set to 5, 10 and 20 minutes came in 
 | `RESEND_API_KEY`, `RESEND_FROM`, `ALERT_EMAIL` | for the email digest |
 
 5. Turn on Actions and run Job Scraper once by hand. For the real 5-minute cadence, set up the pinger in [FAST_PINGS_SETUP.md](FAST_PINGS_SETUP.md).
-6. For the dashboard, deploy `web/` to Vercel with `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_KEY` and `DASHBOARD_PASSWORD`. [web/.env.local.example](web/.env.local.example) shows how to add more people.
+6. For the dashboard, deploy `web/` to Vercel with `SESSION_SECRET` and one `PERSONA_<ID>_PASSWORD`, `PERSONA_<ID>_SUPABASE_URL` and `PERSONA_<ID>_SERVICE_KEY` set per person, as [web/.env.local.example](web/.env.local.example) shows. The browser never talks to Supabase, so no anon or publishable key is needed anywhere.
 
 To run it locally, copy `.env.example` to `.env`, fill it in, and put your profile at the repo root as `Candidate_Profile_and_Filters.md` (git ignores it).
 

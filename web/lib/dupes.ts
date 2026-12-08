@@ -563,6 +563,20 @@ export function groupNearDuplicates(jobs: Job[]): Grouped[] {
 
   const sets = new DisjointSet(jobs.length)
 
+  // Phase 0: clusters the write-time resolver already settled
+  // (scripts/resolve_clusters.mjs). Rows carrying the same cluster_id are one
+  // posting by construction: nothing below can split them, and a page that
+  // fetched only some of the members still shows them together. Rows without
+  // one fall through to the matching below exactly as before.
+  const byCluster = new Map<string, number>()
+  jobs.forEach((job, i) => {
+    const cluster = job.cluster_id
+    if (!cluster) return
+    const prior = byCluster.get(cluster)
+    if (prior === undefined) byCluster.set(cluster, i)
+    else sets.union(prior, i)
+  })
+
   // Phase 1: definitive application-target matches.
   const byTarget = new Map<string, number>()
   jobs.forEach((job, i) => {
@@ -696,4 +710,53 @@ export function mergeIncoming(current: Grouped[], incoming: Job[]): Grouped[] {
     ;(hit ? affected : kept).push(group)
   }
   return [...mergeGroupedJobs(affected, incoming), ...kept]
+}
+
+/* ── Write-time clustering ───────────────────────────────────────────────
+   The same matcher, run once per new row by scripts/resolve_clusters.mjs,
+   with the answer stored in jobs.cluster_id so every later read is a lookup
+   (Phase 0 above). Pairwise matching is quadratic inside a company bucket;
+   doing it on every page open was the dashboard's single largest CPU cost. */
+
+/** The cluster key for every row: the id of the group's OLDEST member (by
+ *  found_at, then id), or null for a singleton. Oldest rather than newest so
+ *  the key is stable as members join: a cluster keeps its key until its
+ *  oldest member is deleted, and even then the remaining members still agree
+ *  with each other. */
+export function assignClusters(jobs: Job[]): Map<string, string | null> {
+  const out = new Map<string, string | null>()
+  for (const group of groupNearDuplicates(jobs)) {
+    const members = [group, ...(group.duplicates ?? [])]
+    if (members.length === 1) {
+      out.set(group.id, null)
+      continue
+    }
+    const oldest = members.reduce((a, b) =>
+      (b.found_at < a.found_at || (b.found_at === a.found_at && b.id < a.id)) ? b : a)
+    for (const m of members) out.set(m.id, oldest.id)
+  }
+  return out
+}
+
+export type ClusterWrite = { cluster_id: string | null; ids: string[] }
+
+/** The writes that bring stored cluster_ids in line with assignClusters,
+ *  grouped by new value so each is one PATCH. Rows whose stored value already
+ *  matches are left alone, which is what makes a re-run free. */
+export function planClusterWrites(jobs: Job[]): { writes: ClusterWrite[]; clusters: number; changed: number } {
+  const assigned = assignClusters(jobs)
+  const byValue = new Map<string | null, string[]>()
+  for (const job of jobs) {
+    const want = assigned.get(job.id) ?? null
+    const have = job.cluster_id ?? null
+    if (want === have) continue
+    const ids = byValue.get(want) ?? []
+    ids.push(job.id)
+    byValue.set(want, ids)
+  }
+  const writes = [...byValue.entries()]
+    .map(([cluster_id, ids]) => ({ cluster_id, ids: [...ids].sort() }))
+    .sort((a, b) => (a.cluster_id ?? '').localeCompare(b.cluster_id ?? ''))
+  const clusters = new Set([...assigned.values()].filter((v): v is string => v !== null)).size
+  return { writes, clusters, changed: writes.reduce((n, w) => n + w.ids.length, 0) }
 }
