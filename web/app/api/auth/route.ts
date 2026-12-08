@@ -3,6 +3,8 @@ import { createSessionToken, passwordTag } from '@/lib/session'
 import { findPersonaByCredentials, sessionSecret } from '@/lib/personas'
 import { COOKIE_NAME } from '@/lib/auth'
 
+export const preferredRegion = 'pdx1'
+
 // Username + password. There is no "who are you?" dropdown and no user list
 // anywhere on an unauthenticated page — a picker would publish the roster of
 // everyone using this dashboard, which is the same disclosure .gitignore

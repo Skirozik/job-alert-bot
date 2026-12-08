@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { COOKIE_NAME } from '@/lib/auth'
 
+export const preferredRegion = 'pdx1'
+
 // Reachable without a session on purpose — logging out should always work,
 // even from an already-invalid cookie. Permitted by the /api/auth prefix
 // allowance in middleware.ts.

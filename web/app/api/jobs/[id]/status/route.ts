@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { requirePersonaApi } from '@/lib/auth'
 import { SIBLING_CAP, mergeSiblingIds, pgList, siblingIdentities } from '@/lib/siblings'
 
+export const preferredRegion = 'pdx1'
+
 const VALID_STATUSES = [
   'new', 'saved', 'applied', 'dismissed',
   // Outcome states. set_job_group_status() validates this same list in SQL, so

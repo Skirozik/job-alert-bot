@@ -237,7 +237,7 @@ export function Toolbar({
         </span>
         <button
           onClick={onRefresh}
-          title="Refresh now — also refreshes automatically every 5 min"
+          title="Refresh now — new jobs arrive every 15 s, a full refresh runs every 30 min"
           aria-label="Refresh now"
           className="tap flex items-center justify-center gap-1 shrink-0"
           style={{

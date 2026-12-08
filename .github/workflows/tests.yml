@@ -16,6 +16,43 @@ on:
   workflow_dispatch:
 
 jobs:
+  # The dashboard's tests are plain node:test scripts that transpile the
+  # TypeScript they exercise in memory (see web/lib/__tests__/*.test.mjs), so
+  # they need the dev dependencies and nothing else. tsc runs first: a type
+  # error would otherwise surface only in the Vercel build.
+  web-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Run the dashboard tests
+        run: |
+          failed=""
+          for t in lib/__tests__/*.test.mjs; do
+            echo "::group::$t"
+            if node "$t"; then echo "::endgroup::"; else echo "::endgroup::"; echo "::error::$t failed"; failed="$failed $t"; fi
+          done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15

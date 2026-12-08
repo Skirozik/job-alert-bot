@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { requirePersonaApi } from '@/lib/auth'
 
+export const preferredRegion = 'pdx1'
+
 /**
  * The tailored-resume build for one job.
  *

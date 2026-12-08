@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { requirePersonaApi } from '@/lib/auth'
 
+export const preferredRegion = 'pdx1'
+
 export async function GET() {
   const persona = await requirePersonaApi()
   if (!persona) {

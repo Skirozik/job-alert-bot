@@ -188,6 +188,24 @@ export function reviewCutoff(now = Date.now()): string {
 }
 
 /**
+ * Every status a job can hold after you acted on it, other than dismissed.
+ *
+ * A POSITIVE list, and it must stay one. The filter used to be
+ * `status=not.in.(new,dismissed,archived)`, which Postgres cannot answer from
+ * an index range: measured 2026-12-07 on the main project, the count request
+ * walked all 188k index entries with 98,695 heap fetches (5.3 s) and the page
+ * request fell back to a sequential scan (2.0 s), both on the critical path of
+ * every open. `status=in.(...)` over the same rows is six index ranges: 0.49 s
+ * for the full 896-row set, and far less once the partial index in
+ * migrations/20261207_dashboard_hot_set.sql exists.
+ *
+ * The cost of the positive form is that a status outside this list never
+ * loads. That is the intent: web/types/job.ts is the whole vocabulary, and a
+ * value outside it is a bug to surface in the database, not a row to render.
+ */
+export const TRACKED_STATUSES = ['saved', 'applied', 'heard_back', 'interview', 'offer', 'rejected'] as const
+
+/**
  * What the first render needs: every job you have acted on and are still
  * tracking (saved, applied and later outcomes), plus jobs awaiting review that
  * were found on or after `cutoff`. Dismissed and archived rows are excluded
@@ -195,7 +213,7 @@ export function reviewCutoff(now = Date.now()): string {
  */
 export function fetchHead(url: string, key: string, cutoff: string, personaId: string) {
   return Promise.all([
-    fetchPaged(url, key, slimSelect('select=*&status=not.in.(new,dismissed,archived)&order=found_at.desc', COLS_FULL), personaId),
+    fetchPaged(url, key, slimSelect(`select=*&status=in.(${TRACKED_STATUSES.join(',')})&order=found_at.desc`, COLS_FULL), personaId),
     fetchPaged(url, key, slimSelect(`select=*&status=eq.new&tier=in.(APPLY,APPLY_CAVEAT)&found_at=gte.${cutoff}&order=found_at.desc`, COLS_FULL), personaId),
   ]).then(([tracked, review]) => [...tracked, ...review])
 }

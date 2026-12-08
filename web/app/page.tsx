@@ -1,12 +1,18 @@
 import { JobList } from '@/components/JobList'
+import { Vitals } from '@/components/Vitals'
 import { requirePersonaPage } from '@/lib/auth'
 import { groupNearDuplicates, type Grouped } from '@/lib/dupes'
 import type { Job } from '@/types/job'
 import { fetchHead, reviewCutoff } from '@/lib/jobQueries'
+import { logTiming, timer } from '@/lib/timing'
 
 // Must stay force-dynamic. A cached render would serve one person's jobs to
 // another.
 export const dynamic = 'force-dynamic'
+// Run next to the database. The Supabase project is in us-west-2 and Vercel's
+// default function region is iad1, so every one of the serial Supabase round
+// trips below crossed the country twice (~80 ms each) before this was set.
+export const preferredRegion = 'pdx1'
 
 /**
  * Drop `description` before the data crosses to the browser.
@@ -37,8 +43,10 @@ function stripForClient(grouped: Grouped[]): Grouped[] {
 }
 
 export default async function HomePage() {
+  const t = timer()
   const persona = await requirePersonaPage()
   const { supabaseUrl: url, serviceKey: key, id } = persona
+  t.mark('auth')
 
   // The first render carries what the default views need: everything you are
   // tracking (saved, applied, outcomes) and review jobs from the last
@@ -54,6 +62,7 @@ export default async function HomePage() {
   // query against Supabase, not a truncated browse list.
   const backlogBefore = reviewCutoff()
   const head = await fetchHead(url, key, backlogBefore, id)
+  t.mark('db')
 
   const seen = new Set<string>()
   const jobs: Job[] = head
@@ -65,15 +74,29 @@ export default async function HomePage() {
   // which the scrapers' per-source norm_key cannot catch. This GROUPS rather
   // than deletes: every source stays reachable from the drawer.
   const grouped = groupNearDuplicates(jobs)
+  t.mark('group')
+  const initialJobs = stripForClient(grouped)
+  t.mark('strip')
+
+  // What the browser is about to receive, before React serialises it (twice:
+  // RSC payload and hydration data). This is the number the fast-boot work is
+  // measured against, so it is worth the few ms of JSON.stringify.
+  const bytes = JSON.stringify(initialJobs).length
+  t.mark('measure')
+  const server = t.entries()
+  logTiming('page.timing', { persona: id, rows: jobs.length, groups: grouped.length, bytes, ...server })
 
   return (
     // The table is the layout — full bleed. The old max-w-3xl centred column
     // existed for a card list and would defeat the point of a dense table.
-    <JobList
-      initialJobs={stripForClient(grouped)}
-      personaLabel={persona.label}
-      personaSub={persona.username}
-      backlogBefore={backlogBefore}
-    />
+    <>
+      <JobList
+        initialJobs={initialJobs}
+        personaLabel={persona.label}
+        personaSub={persona.username}
+        backlogBefore={backlogBefore}
+      />
+      <Vitals server={server} />
+    </>
   )
 }

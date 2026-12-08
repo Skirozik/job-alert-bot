@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server'
 import { requirePersonaApi } from '@/lib/auth'
+import { timer } from '@/lib/timing'
 import type { Job } from '@/types/job'
 
 export const dynamic = 'force-dynamic'
+export const preferredRegion = 'pdx1'
 
 /* The cheap poll. Every 15 seconds the dashboard asks for rows FIRST SEEN
    since its cursor (found_at, stamped at insert), from EVERY source, and
@@ -71,6 +73,7 @@ export async function GET(request: Request) {
   // Capture before the query. A row committed while the query is running has a
   // later found_at and is guaranteed to be eligible on the next poll.
   const checkedAt = new Date().toISOString()
+  const t = timer()
 
   let result = await fetchUpdates(persona.supabaseUrl, persona.serviceKey, after, COLS_FULL)
   if (!result.response.ok && result.response.status === 400) {
@@ -83,6 +86,8 @@ export async function GET(request: Request) {
     console.error(`[updates] persona=${persona.id} HTTP ${result.response.status}: ${detail.slice(0, 300)}`)
     return NextResponse.json({ error: 'Could not fetch updates' }, { status: 502 })
   }
+
+  t.mark('db')
 
   // A full page means there may be more. The client answers that with one
   // full refresh rather than paging here: it is rare (a burst of 100+ new
@@ -109,5 +114,9 @@ export async function GET(request: Request) {
     if (countRes.ok || countRes.status === 206) queueCount = Number.isFinite(total) ? total : null
   } catch { /* skip the check this poll */ }
 
-  return NextResponse.json({ checkedAt, jobs: result.jobs, truncated, queueCount })
+  t.mark('count')
+  return NextResponse.json(
+    { checkedAt, jobs: result.jobs, truncated, queueCount },
+    { headers: { 'Server-Timing': t.header() } },
+  )
 }
