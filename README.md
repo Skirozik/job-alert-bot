@@ -39,7 +39,7 @@ GitHub's own cron is best effort. Schedules set to 5, 10 and 20 minutes came in 
 ## The rest
 
 - An email digest of new matches goes out twice a day through [Resend](https://resend.com), and review jobs nobody touched in 45 days get archived.
-- `web/` is a password-protected Next.js dashboard on Vercel. Applied, Save and Dismiss sync live across devices, and one deployment serves several people, each reading their own database. It opens on one page of one view and fetches the rest as you scroll or switch views, and a scheduled job clusters postings that are the same job across sources so each shows as one row.
+- `web/` is a password-protected Next.js dashboard on Vercel. Applied, Save and Dismiss sync live across devices, and one deployment serves several people, each reading their own database. The browser keeps a copy of the working set in IndexedDB, paints from it on open, and replays an append-only change log from the database to stay current, so after the first visit the server is only ever asked what changed. A scheduled job clusters postings that are the same job across sources so each shows as one row.
 - Forks of the pipeline run for three other people (`scraper_user_a`, `scraper_user_b`, `scraper_user_c`), each with its own Supabase project, rubric and push topic.
 
 ## Running your own

@@ -1,11 +1,11 @@
 // Server-side job queries shared by the page render and the /api/jobs routes.
 // NODE RUNTIME ONLY: these carry a persona's service key.
 import type { Job } from '@/types/job'
-import { APPLIED_OR_LATER } from '@/types/job'
 import type { ViewKey } from './jobView'
+import { cursorMode, type Change, type FeedMode } from './replicaState'
 import {
-  buildPageQuery, splitPage, countsFromRows, COUNT_PROBES, countProbeFilter, MAX_PAGE,
-  type Cursor,
+  buildPageQuery, splitPage, COUNT_PROBES, countProbeFilter, MAX_PAGE,
+  type CountRow, type Cursor,
 } from './viewQuery'
 
 if (typeof window !== 'undefined') {
@@ -138,20 +138,29 @@ export async function fetchViewPage(
 }
 
 /* ── Counts ──────────────────────────────────────────────────────────────
-   Sidebar numbers. One request to the jobs_dashboard_counts view when the
-   project has it (migrations/20261207_dashboard_counts.sql); otherwise one
-   count request per bucket, in parallel. The choice is remembered per persona
-   for the life of the process. PostgREST's own aggregates would be one request
-   with no view, but they are disabled on these projects (PGRST123). */
+   (status, tier, n) rows. One request to the jobs_dashboard_counts view when
+   the project has it (migrations/20261214_job_events_and_clusters.sql: one
+   row per status and tier, counting distinct clusters); otherwise one count
+   request per bucket, in parallel, counting rows. The choice is remembered
+   per persona for the life of the process. PostgREST's own aggregates would
+   be one request with no view, but they are disabled on these projects
+   (PGRST123).
+
+   Two readers: the sidebar sums them per view while a snapshot is still
+   streaming, and the browser's replica compares them with its own rows once
+   an hour to catch drift (lib/replicaState.ts localCountRows). */
 const countMode = new Map<string, 'view' | 'probes'>()
 
-export async function fetchViewCounts(url: string, key: string, personaId: string): Promise<Record<ViewKey, number> | null> {
+export async function fetchCountRows(url: string, key: string, personaId: string): Promise<CountRow[] | null> {
   if ((countMode.get(personaId) ?? 'view') === 'view') {
     try {
       const res = await fetch(`${url}/rest/v1/jobs_dashboard_counts?select=status,tier,n`, {
         headers: headersFor(key), cache: 'no-store',
       })
-      if (res.ok) return countsFromRows(await res.json())
+      if (res.ok) {
+        const rows = await res.json() as CountRow[]
+        return rows.map((r) => ({ status: r.status, tier: r.tier ?? null, n: Number(r.n) || 0 }))
+      }
       if (res.status === 404) {
         // PGRST205: the view is not on this project. Fall back for good.
         countMode.set(personaId, 'probes')
@@ -168,28 +177,76 @@ export async function fetchViewCounts(url: string, key: string, personaId: strin
     status: p.status, tier: p.tier, n: await fetchCount(url, key, countProbeFilter(p), personaId),
   })))
   if (rows.some((r) => r.n === null)) return null
-  return countsFromRows(rows.map((r) => ({ ...r, n: r.n as number })))
+  return rows.map((r) => ({ ...r, n: r.n as number }))
 }
 
-/* ── Stats ───────────────────────────────────────────────────────────────
-   The few columns ApplicationStats reads, for every application ever sent.
-   Fetched once, the first time a tracking view is shown, instead of being
-   derived from a list that no longer holds every row. */
-export type StatsRow = Pick<Job, 'id' | 'status' | 'url' | 'apply_url'> & Pick<Job, 'suggested_resume'>
+/* ── Change feed ─────────────────────────────────────────────────────────
+   "What changed since this cursor", as current row state. Two sources, one
+   answer shape, chosen per persona for the life of the process:
 
-export async function fetchStatsRows(url: string, key: string, personaId: string): Promise<StatsRow[]> {
-  const cols = colsFor(personaId, 'id,status,url,apply_url,suggested_resume')
-  const all: StatsRow[] = []
-  // PostgREST caps a response at 1,000 rows without erroring. Walk pages
-  // until a short one; 900 sent applications is one page today.
-  for (let offset = 0; offset < 20_000; offset += MAX_PAGE) {
-    const sp = new URLSearchParams({
-      select: cols, status: `in.(${APPLIED_OR_LATER.join(',')})`,
-      order: 'found_at.desc,id.desc', limit: String(MAX_PAGE), offset: String(offset),
+   feed      the job_events log, read by transaction id through the
+             dashboard_changes function (migrations/20261215_dashboard_change_feed.sql).
+             Sees every change. Cursor "x:<xid>:<seq>".
+   found_at  for a project without that function (PGRST202): rows whose
+             found_at is past the cursor, i.e. new rows only -- the poll the
+             dashboard had before Phase 3. Cursor "t:<iso>". The browser
+             compensates with a daily rebuild.
+
+   `reset` means the cursor belongs to the other mode (the project gained or
+   lost the function under a running tab) and the browser must re-snapshot. */
+export type FeedPage = { cursor: string; rows: Change[]; more: boolean }
+
+const feedMode = new Map<string, FeedMode>()
+/** Re-read this much before a found_at cursor. found_at is stamped by the
+ *  writer, and a row committed just after a poll can carry a found_at just
+ *  before it; the merge is idempotent, so an overlap costs nothing. */
+const FOUND_AT_OVERLAP_MS = 60_000
+
+export async function fetchChanges(
+  url: string, key: string, cursor: string | null, limit: number, personaId: string,
+): Promise<FeedPage | 'reset'> {
+  const mode = feedMode.get(personaId) ?? 'feed'
+  if (cursor && cursorMode(cursor) !== mode) return 'reset'
+
+  if (mode === 'feed') {
+    const [, xid, seq] = cursor ? cursor.split(':') : [null, null, null]
+    const res = await fetch(`${url}/rest/v1/rpc/dashboard_changes`, {
+      method: 'POST',
+      headers: { ...headersFor(key), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_xid: xid, p_seq: seq ? Number(seq) : 0, p_limit: Math.max(1, Math.min(limit, 2000)) }),
+      cache: 'no-store',
     })
-    const page = await fetchJobs(url, key, sp.toString(), personaId) as unknown as StatsRow[]
-    all.push(...page)
-    if (page.length < MAX_PAGE) break
+    if (res.ok) {
+      const body = await res.json() as { cursor: string; rows: Change[] | null; more: boolean }
+      return { cursor: `x:${body.cursor}`, rows: body.rows ?? [], more: !!body.more }
+    }
+    if (res.status === 404) {
+      console.warn(`[changes] persona "${personaId}" has no dashboard_changes function; polling by found_at`)
+      feedMode.set(personaId, 'found_at')
+      return fetchChanges(url, key, cursor, limit, personaId)
+    }
+    const detail = await res.text().catch(() => '')
+    console.error(`[changes] feed failed for persona "${personaId}": HTTP ${res.status} — ${detail.slice(0, 300)}`)
+    throw new Error(`changes feed failed: HTTP ${res.status}`)
   }
-  return all
+
+  // found_at fallback. checkedAt is captured BEFORE the query so a row that
+  // commits while it runs is eligible next time.
+  const checkedAt = new Date().toISOString()
+  if (!cursor) return { cursor: `t:${checkedAt}`, rows: [], more: false }
+  const sinceMs = Date.parse(cursor.slice(2))
+  if (!Number.isFinite(sinceMs)) return 'reset'
+  const lim = Math.max(1, Math.min(limit, MAX_PAGE))
+  const sp = new URLSearchParams({
+    select: colsFor(personaId, COLS_FULL),
+    status: 'eq.new',
+    tier: 'in.(APPLY,APPLY_CAVEAT)',
+    found_at: `gte.${new Date(sinceMs - FOUND_AT_OVERLAP_MS).toISOString()}`,
+    order: 'found_at.asc,id.asc',
+    limit: String(lim + 1),
+  })
+  const rows = await fetchJobs(url, key, sp.toString(), personaId, true)
+  const more = rows.length > lim
+  const page = more ? rows.slice(0, lim) : rows
+  return { cursor: more ? `t:${page[page.length - 1].found_at}` : `t:${checkedAt}`, rows: page, more }
 }

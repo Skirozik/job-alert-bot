@@ -1,5 +1,5 @@
 /**
- * Guards the payload strip in app/page.tsx.
+ * Guards the payload strip in lib/clientPayload.ts (every row the API routes send).
  *
  * Descriptions are up to 12,000 chars each and nothing on the client reads
  * them. Duplicate grouping uses compact metadata and descriptions never need
@@ -11,17 +11,17 @@
  *   - mutating the input, which would blank the descriptions the server still
  *     holds a reference to
  *
- * The function is extracted from app/page.tsx by source, not copied, so this
- * cannot pass against a stale duplicate of the logic.
+ * The function is extracted from lib/clientPayload.ts by source, not copied,
+ * so this cannot pass against a stale duplicate of the logic.
  *
- * Run:  node lib/__tests__/stripForClient.test.mjs
+ * Run:  node lib/__tests__/clientPayload.test.mjs
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const src = readFileSync(join(here, '../../app/page.tsx'), 'utf8')
+const src = readFileSync(join(here, '../clientPayload.ts'), 'utf8')
 
 let pass = 0, fail = 0
 const check = (name, cond, detail = '') => {
@@ -30,7 +30,7 @@ const check = (name, cond, detail = '') => {
 }
 
 const start = src.indexOf('function stripForClient')
-check('stripForClient exists in app/page.tsx', start !== -1)
+check('stripForClient exists in lib/clientPayload.ts', start !== -1)
 
 // Strip TS annotations so plain node can evaluate it. Covers the signature
 // (": Grouped[]") AND parameter annotations ("(d: Job)") — an earlier version

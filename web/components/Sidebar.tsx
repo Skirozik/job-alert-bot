@@ -39,7 +39,8 @@ export function Sidebar({
   open = false, onClose,
 }: {
   view: ViewKey
-  counts: Record<ViewKey, number>
+  /** Missing while the replica is still being read: the label shows alone. */
+  counts: Partial<Record<ViewKey, number>>
   onSelect: (v: ViewKey) => void
   personaLabel?: string
   personaSub?: string
@@ -155,7 +156,7 @@ export function Sidebar({
                     className="shrink-0"
                     style={{ color: 'var(--fg-subtle)', fontVariantNumeric: 'tabular-nums' }}
                   >
-                    {counts[item.key]}
+                    {counts[item.key] ?? ''}
                   </span>
                 </button>
               )

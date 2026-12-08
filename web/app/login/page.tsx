@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { clearReplica } from '@/lib/replicaStore'
 
 export default function LoginPage() {
   const [username, setUsername] = useState('')
@@ -20,6 +21,9 @@ export default function LoginPage() {
       body: JSON.stringify({ username, password }),
     })
     if (res.ok) {
+      // Whatever the last session left in IndexedDB belongs to whoever that
+      // was. The dashboard rebuilds its replica from the server.
+      await clearReplica()
       router.push('/')
       router.refresh()
     } else {

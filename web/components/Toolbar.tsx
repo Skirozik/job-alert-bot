@@ -85,7 +85,7 @@ function Dropdown<T extends string>({
 
 export function Toolbar({
   search, onSearch, role, onRole, source, onSource, site, onSite, date, onDate, star, onStar,
-  onRefresh, lastSynced, showSource, showSite, onMenu,
+  onRefresh, syncLabel, showSource, showSite, onMenu,
 }: {
   search: string; onSearch: (v: string) => void
   role: RoleFilter; onRole: (v: RoleFilter) => void
@@ -94,7 +94,8 @@ export function Toolbar({
   date: DateFilter; onDate: (v: DateFilter) => void
   star: StarFilter; onStar: (v: StarFilter) => void
   onRefresh: () => void
-  lastSynced: string
+  /** "Synced 5s ago", "Syncing 3,200 rows", "Loading…": the caller knows. */
+  syncLabel: string
   showSource: boolean
   /* Hidden when every loaded job lands on the same site -- see showSite in
      JobList.tsx. */
@@ -249,11 +250,11 @@ export function Toolbar({
           fontSize: isMobile ? 'var(--text-data)' : 'var(--text-meta)',
           color: 'var(--fg-subtle)', whiteSpace: 'nowrap',
         }}>
-          Synced {lastSynced}
+          {syncLabel}
         </span>
         <button
           onClick={onRefresh}
-          title="Refresh now — new jobs arrive every 15 s, a full refresh runs every 30 min"
+          title="Check for changes now — the dashboard asks every 15 s on its own"
           aria-label="Refresh now"
           className="tap flex items-center justify-center gap-1 shrink-0"
           style={{

@@ -1,18 +1,17 @@
 'use client'
 
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { useRouter, useSearchParams, usePathname } from 'next/navigation'
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react'
+import { useRouter, usePathname } from 'next/navigation'
 import { Sidebar } from './Sidebar'
 import { Toolbar } from './Toolbar'
 import { JobTable } from './JobTable'
-import { ApplicationStats, type StatsRow } from './ApplicationStats'
+import { ApplicationStats } from './ApplicationStats'
 import { JobDrawer } from './JobDrawer'
 import type { Job, Status } from '@/types/job'
 import { APPLIED_OR_LATER } from '@/types/job'
-import { mergeIncoming, type Grouped } from '@/lib/dupes'
+import { applyChanges, byNewest, foldByCluster, groupNearDuplicates, type Grouped } from '@/lib/dupes'
 import {
-  applyGroupStatus, groupMemberIds, overlayStatusMutations,
-  reconcileServerJobs, type StatusMutation,
+  applyGroupStatus, groupMemberIds, overlayStatusMutations, type StatusMutation,
 } from '@/lib/statusMutations'
 import {
   matchesView, matchesRole, matchesSource, matchesSite, matchesDate, matchesSearch,
@@ -21,28 +20,41 @@ import {
   type SortKey, type SortDir,
 } from '@/lib/jobView'
 import { matchesStar, type StarFilter } from '@/lib/goldStar'
-import { VIEWS, viewsOf, adjustCounts, FIRST_PAGE, SCROLL_PAGE, type Cursor } from '@/lib/viewQuery'
-import { appendPage, replaceHead, flattenViews, type Pages } from '@/lib/pageState'
+import { VIEWS, viewsOf, adjustCounts, countsFromRows, FIRST_PAGE, type Cursor, type CountRow } from '@/lib/viewQuery'
+import {
+  REPLICA_VERSION, SNAPSHOT_PAGE, snapshotOrder, recentUnclustered, splitChanges, localCountRows,
+  countsMatch, statsFrom, isUsable, cursorMode,
+  type ReplicaSnapshot, type PersonaInfo, type Change, type FeedMode,
+} from '@/lib/replicaState'
+import { readReplica, writeReplica, clearReplica } from '@/lib/replicaStore'
 
-/* ── Cadence ──────────────────────────────────────────────────────────────
-   15 s: the delta poll, which is how new rows arrive from every source.
-   60 s: how often a poll also asks for the sidebar counts (nine index scans
-         on a project without the counts view; one request with it).
-   30 min: re-read the current view's first page, and re-read a view that
-         has not been refreshed for that long when it is revisited. This used
-         to be a full server render of every row; it is now one ~70 KB page.
-   The delta endpoint's MAX_LOOKBACK_MS is tied to FULL_POLL_MS -- change
-   them together. */
-const FULL_POLL_MS = 30 * 60_000
-const DELTA_POLL_MS = 15_000
-const COUNTS_EVERY_MS = 60_000
-const STALE_VIEW_MS = FULL_POLL_MS
-// Floor between count-triggered reconcile re-reads. A systematic local/server
-// count disagreement must degrade to "one extra page", never a loop.
-const RECONCILE_MIN_MS = 2 * 60_000
+/* ── The browser is a replica ─────────────────────────────────────────────
+   It holds the whole working set (every row the dashboard can show, about
+   8k, as duplicate groups) and keeps it current by replaying the server's
+   change log from a cursor. Open: read the last snapshot from IndexedDB and
+   paint, then ask what changed. No snapshot: fetch one page of the view on
+   screen, paint, and stream the rest of the working set behind it. After
+   that, every view, filter, search, sort and count is a local operation, and
+   the only thing the server is ever asked is "what changed since <cursor>".
+
+   Cadence.
+   15 s     the change poll (an idle answer is ~60 bytes)
+   1 h      integrity check: the server's counts against the replica's; two
+            misses five minutes apart rebuild the replica from a snapshot
+   24 h     a project WITHOUT the change feed (polling by found_at, which only
+            sees new rows) rebuilds daily to pick up everything else
+   7 d      a stored snapshot older than this is not trusted on open
+   1.5 s    debounce before a changed replica is written back to IndexedDB */
+const POLL_MS = 15_000
+const VERIFY_EVERY_MS = 60 * 60_000
+const VERIFY_RETRY_MS = 5 * 60_000
+const FOUND_AT_REBUILD_MS = 24 * 60 * 60_000
+const PERSIST_DEBOUNCE_MS = 1_500
+const MAX_BATCHES_PER_POLL = 20
+const BOOT_RETRY_MS = 10_000
 // How long a confirmed status write keeps overriding what the server says
-// for its rows. Long enough for any page response that started before the
-// click to land and be overruled; short enough that the ledger empties.
+// for its rows. The feed echoes the write within one poll; this covers an
+// answer that was already in flight when the click happened.
 const LEDGER_TTL_MS = 60_000
 
 const EMPTY: Record<ViewKey, string> = {
@@ -74,97 +86,112 @@ const TOASTS: Partial<Record<Status, string>> = {
    the page to report on work that is already done. */
 const TRACKING_VIEWS: ViewKey[] = ['applied','heard-back','interview','offer','rejected']
 
-/** Keep the stats block right after a status click without refetching it:
- *  rows moving into applied-or-later are added from the group's own fields,
- *  rows moving out are dropped. */
-function patchStats(rows: StatsRow[], group: Grouped | undefined, ids: string[], status: Status): StatsRow[] {
-  const members = group ? [group, ...(group.duplicates ?? [])] : []
-  const touched = new Set(ids)
-  const kept = rows.filter((r) => !touched.has(r.id))
-  if (!APPLIED_OR_LATER.includes(status)) return kept
-  const added: StatsRow[] = ids.map((id) => {
-    const m = members.find((j) => j.id === id)
-    const prev = rows.find((r) => r.id === id)
-    return {
-      id, status,
-      url: m?.url ?? prev?.url ?? '',
-      apply_url: m?.apply_url ?? prev?.apply_url ?? null,
-      suggested_resume: m?.suggested_resume ?? prev?.suggested_resume ?? null,
-    }
-  })
-  return [...added, ...kept]
+/* ── View state ───────────────────────────────────────────────────────────
+   LOCAL STATE is the source of truth; the URL is a mirror written after the
+   fact. It used to be the other way round, reading every filter out of
+   useSearchParams() on each render, and that produced a race: a click on
+   "Dismissed" could land on ?view=to-apply because a slow in-flight router
+   response for the previous view resolved after the newer one and
+   overwrote it. Rendering off local state cannot race -- the click applies
+   synchronously and the URL catches up.
+
+   The URL still round-trips: it seeds the state before the first paint and
+   is re-read on popstate, so bookmarks and the back button work as before.
+   It is read from window.location, not useSearchParams(), because the page
+   is now a static shell and useSearchParams would force it dynamic. */
+type ViewState = {
+  view: ViewKey; q: string; role: RoleFilter; src: SourceFilter; site: SiteFilter
+  date: DateFilter; star: StarFilter; sort: SortKey; dir: SortDir; job: string | null
 }
 
-export function JobList({
-  initialView, initialJobs, initialNext, initialError, personaLabel, personaSub,
-}: {
-  /** The view the server rendered: the one in the URL, or To apply. */
-  initialView: ViewKey
-  /** Its first page, grouped and stripped. */
-  initialJobs: Grouped[]
-  /** Where that page ends, or null when the whole view fit in it. */
-  initialNext: Cursor | null
-  initialError?: string
-  personaLabel?: string
-  personaSub?: string
-}) {
+const DEFAULTS: ViewState = {
+  view: 'to-apply', q: '', role: 'all', src: 'all', site: 'all', date: 'all', star: 'all',
+  sort: 'found_at', dir: 'desc', job: null,
+}
+
+const readUrl = (sp: URLSearchParams): ViewState => ({
+  view: (VIEWS.includes(sp.get('view') as ViewKey) ? sp.get('view') : DEFAULTS.view) as ViewKey,
+  q:    sp.get('q') ?? '',
+  role: (sp.get('role') ?? 'all') as RoleFilter,
+  src:  (sp.get('src') ?? 'all') as SourceFilter,
+  site: (SITE_FILTERS.includes(sp.get('site') as SiteFilter) ? sp.get('site') : 'all') as SiteFilter,
+  date: (sp.get('date') ?? 'all') as DateFilter,
+  star: (sp.get('star') ?? 'all') as StarFilter,
+  sort: (sp.get('sort') ?? 'found_at') as SortKey,
+  dir:  (sp.get('dir') ?? 'desc') as SortDir,
+  job:  sp.get('job'),
+})
+
+// Runs before the first paint in the browser; a no-op during the static
+// render, where there is no URL to read and nothing to paint.
+const useClientLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+type Phase = 'booting' | 'syncing' | 'live'
+
+type SnapshotBody = {
+  view: ViewKey; rows: Job[]; next: Cursor | null
+  cursor?: string | null; counts?: CountRow[] | null; persona?: PersonaInfo; clusterColumn?: boolean
+}
+type ChangesBody = { reset?: boolean; cursor: string; rows: Change[]; more: boolean; counts?: CountRow[] | null }
+
+export function JobList() {
   const router = useRouter()
   const pathname = usePathname()
-  const params = useSearchParams()
 
-  /* ── What the browser holds ───────────────────────────────────────────
-     One entry per view the user has opened: the rows fetched so far, newest
-     first, and the cursor of the next page. The server rendered page 1 of
-     initialView; everything else arrives through /api/jobs/page on demand
-     (first visit to a view, scrolling near the end, a filter that needs the
-     whole view). Nothing is ever downloaded that was not asked for. */
-  const pagesRef = useRef<Pages>({
-    [initialView]: { rows: initialJobs, next: initialNext, loadedAt: Date.now() },
-  })
-  // Rows the 15 s poll brought in since the view they belong to was last
-  // read. Merged on top of the pages; pruned when a page re-read holds them.
-  const deltaRef = useRef<Job[]>([])
-  const inFlight = useRef(new Set<ViewKey>())
+  /* ── The replica ──────────────────────────────────────────────────────
+     groupsRef is the server's truth as this browser last knew it. Every
+     render composes from it (plus the local status ledger); every change
+     goes through it; it is what gets written to IndexedDB. */
+  const groupsRef = useRef<Grouped[]>([])
+  const cursorRef = useRef<string | null>(null)
+  const modeRef = useRef<FeedMode>('feed')
+  const personaRef = useRef<PersonaInfo | null>(null)
+  const clusterModeRef = useRef(false)
+  const completeRef = useRef(false)
+  const syncedAtRef = useRef(0)
+  // Raw rows while a snapshot streams in; regrouped as each page lands.
+  const rawBoot = useRef(new Map<string, Job>())
+  // Bumped when a rebuild starts, so a snapshot or poll from before it
+  // cannot write into the new replica.
+  const bootGen = useRef(0)
+  const pollBusy = useRef(false)
+  const persistTimer = useRef<number | null>(null)
+  const lastVerify = useRef(0)
+  const verifyMisses = useRef(0)
+  const bootstrapRef = useRef<() => Promise<void>>()
+  const pollRef = useRef<(force?: boolean) => Promise<void>>()
 
-  const [jobs, setJobs] = useState<Grouped[]>(initialJobs)
-  const jobsRef = useRef<Grouped[]>(initialJobs)
+  const [phase, setPhase] = useState<Phase>('booting')
+  const [doneViews, setDoneViews] = useState<ReadonlySet<ViewKey>>(() => new Set())
+  const [heldRows, setHeldRows] = useState(0)
+  const [persona, setPersona] = useState<PersonaInfo | null>(null)
+  // The server's counts, shown only while a snapshot is still streaming.
+  // Once the replica is complete the counts ARE the replica's.
+  const [serverCounts, setServerCounts] = useState<Record<ViewKey, number> | null>(null)
+
+  const [jobs, setJobs] = useState<Grouped[]>([])
+  const jobsRef = useRef<Grouped[]>([])
   const statusLedger = useRef(new Map<string, StatusMutation>())
   const confirmedAt = useRef(new Map<number, number>())
   const mutationSequence = useRef(0)
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set())
-  const [loadingViews, setLoadingViews] = useState<ReadonlySet<ViewKey>>(() => new Set())
-  // The server's own count of every view, from the poll. Null until the
-  // first poll answers (about a second after mount); the sidebar shows the
-  // count of held rows until then.
-  const [serverCounts, setServerCounts] = useState<Record<ViewKey, number> | null>(null)
-  // What the server's counts SHOULD be, given everything seen since they
-  // were last read: delta rows add, status clicks move. A server answer that
-  // disagrees means something happened that the poll cannot carry.
-  const expectedCounts = useRef<Record<ViewKey, number> | null>(null)
-  const countsAskedAt = useRef(0)
-  const [statsRows, setStatsRows] = useState<StatsRow[] | null>(null)
   /* Mobile nav. Lives here rather than in Sidebar because the toggle that
-     opens it sits in the Toolbar — two siblings, so the state has to be
+     opens it sits in the Toolbar -- two siblings, so the state has to be
      above both. Always false on desktop, where Sidebar ignores it. */
   const [navOpen, setNavOpen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
-  const [saveError, setSaveError] = useState<string | null>(initialError ?? null)
-  const [lastSynced, setLastSynced] = useState(() => new Date().toISOString())
-  const deltaCursor = useRef(new Date(Date.now() - 60_000).toISOString())
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [lastSynced, setLastSynced] = useState<string | null>(null)
 
   // Every producer of client job state goes through one synchronous ref. This
   // prevents two rapid actions from both reading the same pre-click render and
-  // lets async poll/page responses reconcile against the newest local list.
+  // lets async responses reconcile against the newest local list.
   const updateJobs = useCallback((updater: (current: Grouped[]) => Grouped[]) => {
     const next = updater(jobsRef.current)
     jobsRef.current = next
     setJobs(next)
   }, [])
 
-  // A confirmed status write stays pinned over server answers for
-  // LEDGER_TTL_MS, then lets go. Before, it stayed until a full server render
-  // reported the new status for every id; there is no full render any more,
-  // and a row that left its view never shows up in that view's page again.
   const pruneLedger = useCallback(() => {
     const cutoff = Date.now() - LEDGER_TTL_MS
     statusLedger.current.forEach((m, id) => {
@@ -174,121 +201,63 @@ export function JobList({
     })
   }, [])
 
-  /* The list is rebuilt from its sources whenever one changes: every view's
-     pages, deduplicated by id, then the delta rows merged into whichever
-     groups they can pair with, then the status ledger on top. Rebuilding
-     from sources rather than patching is what lets a page re-read replace
-     only its own slice without disturbing the rest. */
+  /* What the table renders: the replica with the local status ledger on top.
+     The ledger is the only client-side state that is not the server's; it
+     exists so a click shows instantly and survives an answer that was
+     already in flight when it happened. */
   const compose = useCallback((): Grouped[] => {
     pruneLedger()
-    let next = flattenViews(pagesRef.current)
-    if (deltaRef.current.length) next = mergeIncoming(next, deltaRef.current)
-    return overlayStatusMutations(next, statusLedger.current)
+    return overlayStatusMutations(groupsRef.current, statusLedger.current)
   }, [pruneLedger])
 
-  const pruneDelta = useCallback(() => {
-    if (!deltaRef.current.length) return
-    const held = new Set<string>()
-    for (const row of flattenViews(pagesRef.current)) for (const id of groupMemberIds(row)) held.add(id)
-    deltaRef.current = deltaRef.current.filter((j) => !held.has(j.id))
+  /* Raw rows -> groups, once per snapshot page. With a resolver (cluster_id
+     on the rows) this is an O(n) fold plus a match over the few rows the
+     resolver has not reached yet. Without one it is the full pairwise
+     matcher, which is why projects without the resolver boot slower. */
+  const derive = useCallback((rows: Job[]): Grouped[] => {
+    if (!clusterModeRef.current) return groupNearDuplicates([...rows].sort(byNewest))
+    const folded = foldByCluster(rows)
+    const recent = recentUnclustered(rows, Date.now())
+    return recent.length ? applyChanges(folded, recent, []) : folded
   }, [])
 
-  const setLoading = useCallback((view: ViewKey, on: boolean) => {
-    setLoadingViews((s) => {
-      if (s.has(view) === on) return s
-      const n = new Set(s)
-      if (on) n.add(view); else n.delete(view)
-      return n
-    })
-  }, [])
-
-  /** Fetch one page of a view. 'head' re-reads the newest slice and replaces
-   *  it; 'more' appends the page after the view's cursor. One request per
-   *  view at a time. */
-  const loadPage = useCallback(async (view: ViewKey, mode: 'head' | 'more'): Promise<void> => {
-    const cur = pagesRef.current[view]
-    if (mode === 'more' && (!cur || !cur.next)) return
-    if (inFlight.current.has(view)) return
-    inFlight.current.add(view)
-    setLoading(view, true)
-    try {
-      const sp = new URLSearchParams({ view, limit: String(mode === 'head' ? FIRST_PAGE : SCROLL_PAGE) })
-      if (mode === 'more' && cur?.next) {
-        sp.set('before', cur.next.found_at)
-        sp.set('beforeId', cur.next.id)
-      }
-      const res = await fetch(`/api/jobs/page?${sp}`, { cache: 'no-store' })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const body = await res.json() as { rows: Grouped[]; next: Cursor | null }
-      const reconciled = reconcileServerJobs(body.rows, statusLedger.current)
-      if (reconciled.acknowledgedMutationIds.size) {
-        statusLedger.current.forEach((mutation, id) => {
-          if (reconciled.acknowledgedMutationIds.has(mutation.mutationId)) statusLedger.current.delete(id)
-        })
-      }
-      const now = Date.now()
-      const latest = pagesRef.current[view]
-      pagesRef.current[view] = mode === 'head'
-        ? replaceHead(latest, reconciled.jobs, body.next, now)
-        : appendPage(latest, reconciled.jobs, body.next, now)
-      pruneDelta()
-      updateJobs(() => compose())
-      setLastSynced(new Date(now).toISOString())
-      setSaveError((e) => (e?.startsWith('Could not load') ? null : e))
-    } catch (err) {
-      setSaveError(`Could not load jobs: ${err instanceof Error ? err.message : 'unknown error'}`)
-    } finally {
-      inFlight.current.delete(view)
-      setLoading(view, false)
+  /* ── Persistence ──────────────────────────────────────────────────────── */
+  const persistNow = useCallback(async () => {
+    if (persistTimer.current) { window.clearTimeout(persistTimer.current); persistTimer.current = null }
+    if (!completeRef.current || !cursorRef.current || !personaRef.current) return
+    const snap: ReplicaSnapshot = {
+      version: REPLICA_VERSION, savedAt: Date.now(), syncedAt: syncedAtRef.current,
+      persona: personaRef.current, mode: modeRef.current, cursor: cursorRef.current,
+      clusterMode: clusterModeRef.current, groups: groupsRef.current,
     }
-  }, [compose, pruneDelta, setLoading, updateJobs])
+    await writeReplica(snap)
+  }, [])
 
-  /* ── View state ───────────────────────────────────────────────────────
-     LOCAL STATE is the source of truth; the URL is a mirror written after the
-     fact. It used to be the other way round, reading every filter out of
-     useSearchParams() on each render, and that produced a race: a click on
-     "Dismissed" could land on ?view=to-apply because a slow in-flight router
-     response for the previous view resolved after the newer one and
-     overwrote it. Rendering off local state cannot race — the click applies
-     synchronously and the URL catches up.
+  const persistSoon = useCallback(() => {
+    if (persistTimer.current) window.clearTimeout(persistTimer.current)
+    persistTimer.current = window.setTimeout(() => { void persistNow() }, PERSIST_DEBOUNCE_MS)
+  }, [persistNow])
 
-     The URL still round-trips: it seeds the initial state and is re-read on
-     popstate, so bookmarks and the back button work as before. */
-  type ViewState = {
-    view: ViewKey; q: string; role: RoleFilter; src: SourceFilter; site: SiteFilter
-    date: DateFilter; star: StarFilter; sort: SortKey; dir: SortDir; job: string | null
-  }
-
-  const DEFAULTS: ViewState = {
-    view: 'to-apply', q: '', role: 'all', src: 'all', site: 'all', date: 'all', star: 'all',
-    sort: 'found_at', dir: 'desc', job: null,
-  }
-
-  const readUrl = useCallback((sp: URLSearchParams): ViewState => ({
-    view: (VIEWS.includes(sp.get('view') as ViewKey) ? sp.get('view') : DEFAULTS.view) as ViewKey,
-    q:    sp.get('q') ?? '',
-    role: (sp.get('role') ?? 'all') as RoleFilter,
-    src:  (sp.get('src') ?? 'all') as SourceFilter,
-    site: (SITE_FILTERS.includes(sp.get('site') as SiteFilter) ? sp.get('site') : 'all') as SiteFilter,
-    date: (sp.get('date') ?? 'all') as DateFilter,
-    star: (sp.get('star') ?? 'all') as StarFilter,
-    sort: (sp.get('sort') ?? 'found_at') as SortKey,
-    dir:  (sp.get('dir') ?? 'desc') as SortDir,
-    job:  sp.get('job'),
-  }), [])
-
-  const [st, setSt] = useState<ViewState>(() => readUrl(new URLSearchParams(params.toString())))
+  /* ── View state ───────────────────────────────────────────────────────── */
+  const [st, setSt] = useState<ViewState>(DEFAULTS)
+  const [urlReady, setUrlReady] = useState(false)
   const { view, q: search, role, src: source, site, date, star, sort, dir, job: selectedId } = st
-
   const patch = useCallback((p: Partial<ViewState>) => setSt(prev => ({ ...prev, ...p })), [])
+
+  useClientLayoutEffect(() => {
+    setSt(readUrl(new URLSearchParams(window.location.search)))
+    setUrlReady(true)
+  }, [])
 
   // Mirror state -> URL with history.replaceState, NOT router.replace().
   // router.replace() triggers a Next server round-trip on every click; with
   // 2262 rows mounted that queued behind the render and the address bar lagged
   // 7.2s, so copying the URL straight after a click gave the previous view.
-  // Nothing here needs the server — the URL is purely a bookmark — so this
-  // writes it synchronously instead.
+  // Nothing here needs the server -- the URL is purely a bookmark -- so this
+  // writes it synchronously instead. Not before the URL has been read, or the
+  // defaults would overwrite the bookmark being opened.
   useEffect(() => {
+    if (!urlReady) return
     const sp = new URLSearchParams()
     ;(Object.keys(DEFAULTS) as (keyof ViewState)[]).forEach(k => {
       const v = st[k]
@@ -299,175 +268,226 @@ export function JobList({
     if (next !== window.location.pathname + window.location.search) {
       window.history.replaceState(null, '', next)
     }
-  }, [st, pathname])
+  }, [st, pathname, urlReady])
 
   // Back/forward: re-seed local state from whatever the browser restored.
   useEffect(() => {
     const h = () => setSt(readUrl(new URLSearchParams(window.location.search)))
     window.addEventListener('popstate', h)
     return () => window.removeEventListener('popstate', h)
-  }, [readUrl])
+  }, [])
 
   const viewRef = useRef(view)
   useEffect(() => { viewRef.current = view }, [view])
 
-  // One re-read of the current view's first page, stamped so the focus
-  // listener below can rate-limit against it. The next poll re-counts too.
-  const lastRefresh = useRef(Date.now())
-  const refreshNow = useCallback(() => {
-    lastRefresh.current = Date.now()
-    countsAskedAt.current = 0
-    void loadPage(viewRef.current, 'head')
-  }, [loadPage])
-
-  // First visit to a view fetches its first page; a view left alone for
-  // STALE_VIEW_MS is re-read when it is shown again.
-  useEffect(() => {
-    const cur = pagesRef.current[view]
-    if (!cur || Date.now() - cur.loadedAt > STALE_VIEW_MS) void loadPage(view, 'head')
-  }, [view, loadPage])
-
-  /* A filter, a search or a sort other than newest-first runs over rows the
-     browser holds, and the browser holds only the pages it has fetched. So
-     while any of those is active and the view has more pages, keep fetching
-     them (400 at a time) until the whole view is here. The alternative was
-     to silently filter 100 rows and call it an answer. */
-  const needsFullView = !!search.trim() || role !== 'all' || source !== 'all' || site !== 'all'
-    || date !== 'all' || star !== 'all' || sort !== 'found_at' || dir !== 'desc'
-  useEffect(() => {
-    if (!needsFullView) return
-    const cur = pagesRef.current[view]
-    if (cur?.next && !inFlight.current.has(view)) void loadPage(view, 'more')
-    // `jobs` is a dependency on purpose: each page that lands changes it, which
-    // re-runs this and fetches the next one until `next` is null.
-  }, [needsFullView, view, jobs, loadPage])
-
-  // The stats block reads every application ever sent, which the list no
-  // longer holds. Fetched once, the first time a tracking view is shown.
-  const showStats = TRACKING_VIEWS.includes(view)
-  useEffect(() => {
-    if (!showStats || statsRows !== null) return
-    let cancelled = false
-    fetch('/api/jobs/stats', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((body: { rows: StatsRow[] } | null) => { if (!cancelled && body) setStatsRows(body.rows) })
-      .catch(() => { /* the block stays hidden; the next tracking view retries */ })
-    return () => { cancelled = true }
-  }, [showStats, statsRows])
-
-  // Delta polling, every source. This endpoint returns rows FIRST SEEN since
-  // the cursor and merges them into the current duplicate groups. Applied
-  // state wins during merging, so an in-flight "new" response cannot
-  // resurrect a job the user just marked Applied.
-  //
-  // This is how freshly-scraped rows reach the table -- from LinkedIn, the
-  // ATS watcher and the GitHub trackers alike, within 15 seconds.
-  //
-  // What the found_at cursor CANNOT see: a row whose tier changed in place (a
-  // PENDING park promoted to APPLY keeps its original found_at), a status
-  // changed on another device, a row archived. Those arrive through the
-  // counts: once a minute the poll also carries the server's count of every
-  // view. The local expectation is the last count plus every delta row and
-  // status click since; a server count that disagrees means something the
-  // delta cannot carry, and one re-read of the current view's first page
-  // answers it. Guarded against looping: never while a status write is in
-  // flight (the optimistic overlay makes counts disagree on purpose) and never
-  // more than once per RECONCILE_MIN_MS.
-  useEffect(() => {
-    let cancelled = false
-    let inFlightPoll = false
-
-    const pollDelta = async () => {
-      if (cancelled || inFlightPoll || document.visibilityState !== 'visible') return
-      inFlightPoll = true
-      try {
-        const wantCounts = Date.now() - countsAskedAt.current >= COUNTS_EVERY_MS
-        const sp = new URLSearchParams({ after: deltaCursor.current })
-        if (wantCounts) sp.set('counts', '1')
-        const res = await fetch(`/api/jobs/updates?${sp}`, { cache: 'no-store' })
-        if (!res.ok) return
-        const body = await res.json() as {
-          checkedAt: string, jobs: Job[], truncated?: boolean, counts?: Record<ViewKey, number> | null,
-        }
-        if (cancelled) return
-        if (body.jobs.length) {
-          const known = new Set<string>()
-          for (const row of jobsRef.current) for (const id of groupMemberIds(row)) known.add(id)
-          const fresh = body.jobs.filter((j) => !known.has(j.id))
-          deltaRef.current = [...deltaRef.current, ...body.jobs]
-          updateJobs(current => overlayStatusMutations(
-            mergeIncoming(current, body.jobs),
-            statusLedger.current,
-          ))
-          if (expectedCounts.current) {
-            const next = { ...expectedCounts.current }
-            for (const j of fresh) for (const v of viewsOf(j.status, j.tier)) next[v] += 1
-            expectedCounts.current = next
+  /* ── Snapshot: build the replica from the server ──────────────────────── */
+  const bootstrap = useCallback(async () => {
+    const gen = ++bootGen.current
+    const alive = () => gen === bootGen.current
+    completeRef.current = false
+    rawBoot.current.clear()
+    setDoneViews(new Set())
+    setHeldRows(0)
+    setPhase('syncing')
+    try {
+      // The view on screen first, as one small page so something paints,
+      // then the rest of it, then every other view, 999 rows at a time. The
+      // first request waits on nothing but its page; the server's counts for
+      // the sidebar ride on the second.
+      let first = true
+      let countsAsked = false
+      for (const v of snapshotOrder(viewRef.current)) {
+        let before: Cursor | null = null
+        do {
+          const sp = new URLSearchParams({ view: v, limit: String(first ? FIRST_PAGE : SNAPSHOT_PAGE) })
+          if (before) { sp.set('before', before.found_at); sp.set('beforeId', before.id) }
+          if (first) sp.set('start', '1')
+          else if (!countsAsked) { sp.set('counts', '1'); countsAsked = true }
+          const res = await fetch(`/api/jobs/snapshot?${sp}`, { cache: 'no-store' })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          const body = await res.json() as SnapshotBody
+          if (!alive()) return
+          if (first) {
+            first = false
+            if (!body.persona || !body.cursor) throw new Error('incomplete snapshot header')
+            if (personaRef.current && personaRef.current.id !== body.persona.id) {
+              // The session is someone else's than the stored snapshot was.
+              await clearReplica()
+            }
+            personaRef.current = body.persona
+            setPersona(body.persona)
+            // Captured by the server BEFORE it read any row, so a change that
+            // lands while the snapshot streams is replayed by the first poll.
+            cursorRef.current = body.cursor
+            modeRef.current = cursorMode(body.cursor) ?? 'feed'
+            clusterModeRef.current = !!body.clusterColumn
           }
-        }
-        deltaCursor.current = body.checkedAt
-        setLastSynced(body.checkedAt)
-        // The endpoint caps a response at 100 rows. A full page means a burst
-        // it could not carry in one answer -- rare, and the one case where a
-        // re-read is worth its cost rather than waiting for the interval.
-        if (body.truncated) refreshNow()
-        if (body.counts) {
-          countsAskedAt.current = Date.now()
-          const pending = [...statusLedger.current.values()].some((m) => m.phase === 'pending')
-          const unexplained = expectedCounts.current !== null && !pending
-            && VIEWS.some((v) => body.counts![v] !== expectedCounts.current![v])
-          expectedCounts.current = { ...body.counts }
-          setServerCounts(body.counts)
-          if (unexplained && !body.truncated && Date.now() - lastRefresh.current >= RECONCILE_MIN_MS) {
-            refreshNow()
-          }
-        }
-      } catch {
-        // A transient delta failure should not flash an error or disturb rows.
-      } finally {
-        inFlightPoll = false
+          if (body.counts) setServerCounts(countsFromRows(body.counts))
+          for (const r of body.rows) rawBoot.current.set(r.id, r)
+          groupsRef.current = derive([...rawBoot.current.values()])
+          setHeldRows(rawBoot.current.size)
+          updateJobs(() => compose())
+          before = body.next
+        } while (before)
+        setDoneViews((s) => new Set([...s, v]))
       }
+      if (!alive()) return
+      completeRef.current = true
+      syncedAtRef.current = Date.now()
+      rawBoot.current.clear()
+      setServerCounts(null)
+      setPhase('live')
+      setLastSynced(new Date().toISOString())
+      setSaveError((e) => (e?.startsWith('Could not load') ? null : e))
+      performance.mark('dash:synced')
+      void persistNow()
+      void pollRef.current?.(true)
+    } catch (err) {
+      if (!alive()) return
+      setSaveError(`Could not load jobs: ${err instanceof Error ? err.message : 'unknown error'}`)
+      window.setTimeout(() => { if (alive()) void bootstrapRef.current?.() }, BOOT_RETRY_MS)
     }
+  }, [compose, derive, persistNow, updateJobs])
+  bootstrapRef.current = bootstrap
 
-    void pollDelta()
-    const id = window.setInterval(() => { void pollDelta() }, DELTA_POLL_MS)
-    return () => { cancelled = true; window.clearInterval(id) }
-  }, [updateJobs, refreshNow])
+  /* ── Poll: replay the change log ──────────────────────────────────────── */
+  const poll = useCallback(async (force = false) => {
+    if (!completeRef.current || !cursorRef.current || pollBusy.current) return
+    if (!force && document.visibilityState !== 'visible') return
+    pollBusy.current = true
+    const gen = bootGen.current
+    const alive = () => gen === bootGen.current && completeRef.current
+    try {
+      let verify = Date.now() - lastVerify.current >= (verifyMisses.current ? VERIFY_RETRY_MS : VERIFY_EVERY_MS)
+      for (let batch = 0; batch < MAX_BATCHES_PER_POLL; batch++) {
+        const sp = new URLSearchParams({ cursor: cursorRef.current! })
+        if (verify) sp.set('counts', '1')
+        const res = await fetch(`/api/jobs/changes?${sp}`, { cache: 'no-store' })
+        if (!res.ok) return
+        const body = await res.json() as ChangesBody
+        if (!alive()) return
+        if (body.reset) { void bootstrapRef.current?.(); return }
+        const { upserts, removed } = splitChanges(body.rows ?? [])
+        if (upserts.length || removed.length) {
+          groupsRef.current = applyChanges(groupsRef.current, upserts, removed)
+          updateJobs(() => compose())
+        }
+        cursorRef.current = body.cursor
+        // The integrity check compares only once the replica is caught up;
+        // mid-burst, the two are expected to differ.
+        if (verify && body.counts !== undefined) {
+          verify = false
+          if (!body.more && body.counts) {
+            lastVerify.current = Date.now()
+            if (countsMatch(localCountRows(groupsRef.current), body.counts)) {
+              verifyMisses.current = 0
+            } else if (++verifyMisses.current >= 2) {
+              verifyMisses.current = 0
+              try {
+                navigator.sendBeacon('/api/vitals', new Blob([JSON.stringify({
+                  drift: true, local: localCountRows(groupsRef.current), server: body.counts,
+                })], { type: 'application/json' }))
+              } catch { /* the rebuild is what matters */ }
+              void bootstrapRef.current?.()
+              return
+            }
+          }
+        }
+        if (!body.more) break
+      }
+      setLastSynced(new Date().toISOString())
+      persistSoon()
+    } catch {
+      // A transient failure should not flash an error or disturb rows; the
+      // next tick retries from the same cursor.
+    } finally {
+      pollBusy.current = false
+    }
+  }, [compose, persistSoon, updateJobs])
+  pollRef.current = poll
 
-  // Poll instead of subscribing: NEXT_PUBLIC_* is build-time-inlined and so
-  // single-valued, which cannot work on a multi-tenant deployment.
-  //
-  // 30 MINUTES re-reads the current view's first page. Freshness is not what
-  // this buys -- new rows arrive through the delta poll within 15 seconds.
-  // What a re-read does is reconcile: a status changed on another device, a
-  // row Reset back to new, a row older than the delta's lookback.
-  /* The focus path is rate-limited to the same FULL_POLL_MS as the interval.
-     On a phone it fires on every app switch, every lock and unlock, and
-     every return from the browser's own UI. Rate-limiting rather than
-     dropping the listener: coming back to the tab after longer than
-     FULL_POLL_MS still refreshes immediately, and the delta's lookback
-     (MAX_LOOKBACK_MS in app/api/jobs/updates/route.ts) is sized to cover any
-     shorter absence. */
+  /* ── Boot ─────────────────────────────────────────────────────────────── */
   useEffect(() => {
-    const tick = () => { if (document.visibilityState === 'visible') refreshNow() }
-    const onFocus = () => {
-      if (document.visibilityState !== 'visible') return
-      if (Date.now() - lastRefresh.current < FULL_POLL_MS) return
-      refreshNow()
-    }
-    const id = setInterval(tick, FULL_POLL_MS)
-    window.addEventListener('focus', onFocus)
-    return () => { clearInterval(id); window.removeEventListener('focus', onFocus) }
-  }, [refreshNow])
+    let cancelled = false
+    void (async () => {
+      const snap = await readReplica()
+      if (cancelled) return
+      const now = Date.now()
+      if (isUsable(snap, now)) {
+        performance.mark('dash:replica:hit')
+        groupsRef.current = snap.groups
+        cursorRef.current = snap.cursor
+        modeRef.current = snap.mode
+        personaRef.current = snap.persona
+        clusterModeRef.current = snap.clusterMode
+        syncedAtRef.current = snap.syncedAt ?? snap.savedAt
+        completeRef.current = true
+        setPersona(snap.persona)
+        setLastSynced(new Date(snap.savedAt).toISOString())
+        updateJobs(() => compose())
+        setPhase('live')
+        if (snap.mode === 'found_at' && now - syncedAtRef.current > FOUND_AT_REBUILD_MS) void bootstrap()
+        else void poll(true)
+      } else {
+        performance.mark('dash:replica:miss')
+        void bootstrap()
+      }
+    })()
+    return () => { cancelled = true }
+  }, [bootstrap, compose, poll, updateJobs])
 
-  // Sidebar numbers: the server's counts once the first poll has answered,
-  // the held rows' counts until then (a lower bound for a partly loaded view).
+  // The first moment rows (or a confirmed empty view) are on screen.
+  const painted = useRef(false)
+  useEffect(() => {
+    if (painted.current || (!jobs.length && phase !== 'live')) return
+    painted.current = true
+    performance.mark('dash:painted')
+  }, [jobs, phase])
+
+  // The poll, and what a tab does when it is hidden and shown again.
+  useEffect(() => {
+    const stale = () => modeRef.current === 'found_at' && completeRef.current
+      && Date.now() - syncedAtRef.current > FOUND_AT_REBUILD_MS
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') { void persistNow(); return }
+      if (stale()) void bootstrap()
+      else void poll()
+    }
+    const onPageHide = () => { void persistNow() }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onPageHide)
+    const tick = window.setInterval(() => { void poll() }, POLL_MS)
+    const daily = window.setInterval(() => { if (stale()) void bootstrap() }, 10 * 60_000)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onPageHide)
+      window.clearInterval(tick)
+      window.clearInterval(daily)
+    }
+  }, [poll, bootstrap, persistNow])
+
+  const refreshNow = useCallback(() => { void poll(true) }, [poll])
+
+  /* ── Derived ──────────────────────────────────────────────────────────── */
+
+  // Sidebar numbers. Once the replica is complete they are simply how many
+  // groups each view holds -- the same rows the table shows, so they cannot
+  // disagree with it. While a snapshot streams, the server's counts stand in.
   const localCounts = useMemo(() => {
     const c = Object.fromEntries(VIEWS.map((v) => [v, 0])) as Record<ViewKey, number>
     for (const j of jobs) for (const v of viewsOf(j.status, j.tier)) c[v] += 1
     return c
   }, [jobs])
-  const counts = serverCounts ?? localCounts
+  const counts: Partial<Record<ViewKey, number>> =
+    phase === 'live' ? localCounts : phase === 'syncing' ? (serverCounts ?? localCounts) : {}
+
+  // The stats block reads every application ever sent; the replica holds
+  // them all, so this is a fold, complete once the first sync finishes.
+  const showStats = TRACKING_VIEWS.includes(view)
+  const statsRows = useMemo(
+    () => (showStats && phase === 'live' ? statsFrom(jobs, APPLIED_OR_LATER) : null),
+    [jobs, phase, showStats],
+  )
 
   // A persona whose rows all land on one site (User A and User C are
   // LinkedIn-only scrapers) gets no Site dropdown: every option but one would
@@ -493,7 +513,7 @@ export function JobList({
 
   // The optional-column rule: one implementation, three columns. Computed from
   // the CURRENT filtered set, so a persona with no resume variants (User A,
-  // User C) simply never sees that column — no per-tenant branch.
+  // User C) simply never sees that column -- no per-tenant branch.
   const cols = useMemo(() => visibleOptionalColumns(rows), [rows])
 
   const selected = useMemo(() => rows.find(j => j.id === selectedId) ?? null, [rows, selectedId])
@@ -559,13 +579,17 @@ export function JobList({
       ids.forEach((memberId) => statusLedger.current.set(memberId, confirmed))
       confirmedAt.current.set(mutation.mutationId, Date.now())
       settlePending()
-      // Move the rows between sidebar counts now; the next counted poll will
-      // say the same thing (or, if the server widened the write to siblings
-      // the browser never held, a slightly different thing, which is exactly
-      // the disagreement the reconcile re-read exists for).
+      // The server confirmed it, so the replica says it too, and a reload in
+      // the next few seconds shows it before the feed has echoed it. If a
+      // snapshot is still streaming, the raw rows are patched as well so the
+      // next page's regroup does not revert it.
+      groupsRef.current = applyGroupStatus(groupsRef.current, ids, status)
+      for (const memberId of ids) {
+        const raw = rawBoot.current.get(memberId)
+        if (raw) rawBoot.current.set(memberId, { ...raw, status })
+      }
       setServerCounts((c) => (c ? adjustCounts(c, before, status, ids.length) : c))
-      if (expectedCounts.current) expectedCounts.current = adjustCounts(expectedCounts.current, before, status, ids.length)
-      setStatsRows((rows) => (rows ? patchStats(rows, group, ids, status) : rows))
+      persistSoon()
       setToast(TOASTS[status] ?? 'Updated')
       setTimeout(() => setToast(null), 1200)
     } catch (error) {
@@ -603,9 +627,15 @@ export function JobList({
     return () => window.removeEventListener('keydown', h)
   }, [rows, selectedId, patch])
 
-  const page = pagesRef.current[view]
-  const hasMore = !!page?.next
-  const loading = loadingViews.has(view)
+  // While a snapshot streams, a view is complete once its pages are in.
+  const viewDone = (v: ViewKey) =>
+    v === 'my-list' ? doneViews.has('to-apply') && doneViews.has('caveat') : doneViews.has(v)
+  const filtered = !!search.trim() || role !== 'all' || source !== 'all' || site !== 'all'
+    || date !== 'all' || star !== 'all'
+  const loading = phase !== 'live' && !viewDone(view)
+  const syncLabel = phase === 'live'
+    ? `Synced ${relativeTime(lastSynced ?? new Date().toISOString())}`
+    : phase === 'syncing' ? `Syncing ${heldRows.toLocaleString('en-US')} rows` : 'Loading…'
 
   return (
     /* This must be a HEIGHT, not a minimum height. With min-h-screen the
@@ -617,9 +647,19 @@ export function JobList({
         view={view}
         counts={counts}
         onSelect={v => patch({ view: v, job: null })}
-        personaLabel={personaLabel}
-        personaSub={personaSub}
-        onSignOut={async () => { await fetch('/api/auth/logout', { method: 'POST' }); router.push('/login'); router.refresh() }}
+        personaLabel={persona?.label}
+        personaSub={persona?.username}
+        onSignOut={async () => {
+          // Stop anything in flight from writing the replica back after it
+          // is cleared: it is this person's data and the next session may
+          // not be theirs.
+          bootGen.current += 1
+          completeRef.current = false
+          await clearReplica()
+          await fetch('/api/auth/logout', { method: 'POST' })
+          router.push('/login')
+          router.refresh()
+        }}
         open={navOpen}
         onClose={() => setNavOpen(false)}
       />
@@ -633,7 +673,7 @@ export function JobList({
           date={date} onDate={v => patch({ date: v })}
           star={star} onStar={v => patch({ star: v })}
           onRefresh={refreshNow}
-          lastSynced={relativeTime(lastSynced)}
+          syncLabel={syncLabel}
           showSource={showSource}
           showSite={showSite}
           onMenu={() => setNavOpen(true)}
@@ -661,14 +701,9 @@ export function JobList({
             onSort={c => patch({ sort: c, dir: sort === c && dir === 'desc' ? 'asc' : 'desc' })}
             emptyMessage={EMPTY[view]}
             loading={loading}
-            hasMore={hasMore}
-            // Only the server's own count is worth printing, and only when the
-            // visible rows are the whole view: with a filter on they are a
-            // subset, and before the first poll the local count is just the
-            // rows held. (Also keeps the server render and hydration identical:
-            // the server never has counts.)
-            total={needsFullView || !serverCounts ? undefined : serverCounts[view]}
-            onNearEnd={() => { void loadPage(view, 'more') }}
+            // Only while a snapshot streams and nothing is filtered: the
+            // server's count against the rows that have arrived so far.
+            total={phase === 'syncing' && !filtered && serverCounts ? serverCounts[view] : undefined}
           />
         </div>
       </main>
@@ -685,7 +720,7 @@ export function JobList({
       {toast && (
         <div role="status" className="fixed left-1/2 -translate-x-1/2 z-50"
              style={{ // iOS Safari's bottom toolbar overlays ~50-90px, which is
-                      // where this 1.2s confirmation was being painted — so
+                      // where this 1.2s confirmation was being painted -- so
                       // Save/Dismiss appeared to do nothing on a phone.
                       bottom: 'calc(var(--s6) + env(safe-area-inset-bottom))',
                       padding: 'var(--s2) var(--s4)', fontSize: 'var(--text-data)',

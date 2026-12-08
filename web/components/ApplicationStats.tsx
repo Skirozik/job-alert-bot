@@ -9,11 +9,11 @@ import { APPLIED_OR_LATER, GOT_A_REPLY } from '@/types/job'
    direct-to-ATS beat LinkedIn Easy Apply, does the AI resume convert better
    than General -- could not be answered at all.
 
-   The rows come from /api/jobs/stats, five columns per application ever sent,
-   fetched once the first time a tracking view is shown. They used to derive
-   from the page's own list, which held every row; it no longer does. */
+   The rows are every sent application in the browser's replica of the
+   working set (lib/replicaState.ts statsFrom), so they are complete once the
+   first sync has finished and update the moment a status is clicked. */
 
-/** Exactly what this block reads. The route selects these and nothing else. */
+/** Exactly what this block reads. */
 export type StatsRow = {
   id: string
   status: Status

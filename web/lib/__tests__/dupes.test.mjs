@@ -19,7 +19,7 @@ const compiled = ts.transpileModule(src, {
   },
 }).outputText
 const mod = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
-const { canonicalTargetKey, groupNearDuplicates, mergeGroupedJobs, mergeIncoming, assignClusters, planClusterWrites } = mod
+const { canonicalTargetKey, groupNearDuplicates, mergeGroupedJobs, mergeIncoming, assignClusters, planClusterWrites, foldByCluster, applyChanges, byNewest } = mod
 
 let pass = 0, fail = 0
 const check = (name, condition, detail = '') => {
@@ -388,6 +388,64 @@ console.log('\n-- cluster ids: resolved at write time, honoured at read time --'
     stale.writes.length === 1 && stale.writes[0].cluster_id === null && stale.writes[0].ids.join() === 'gh:32')
   check('a second run plans nothing',
     planClusterWrites([{ ...twinA, cluster_id: 'gh:31' }, { ...twinB, cluster_id: 'gh:31' }, solo]).changed === 0)
+}
+
+console.log('\n-- foldByCluster groups by the resolver\'s answer alone --')
+{
+  // Later job() calls are OLDER (found_at counts down with the sequence).
+  const newer = job({ company: 'Acme', title: 'SWE Intern', cluster_id: 'c1', salary: null })
+  const older = job({ company: 'Acme Corp', title: 'Software Engineer Intern', cluster_id: 'c1', salary: '$40/hr', status: 'applied' })
+  const loner = job({ company: 'Acme', title: 'Data Intern', cluster_id: null })
+  const folded = foldByCluster([loner, older, newer])
+  check('rows sharing a cluster_id become one group', folded.length === 2, `${folded.length} groups`)
+  const g = folded.find((x) => x.duplicates)
+  check('the leader is the newest member', g?.id === newer.id)
+  check('display fields merge as in groupNearDuplicates: a stated salary beats a blank one', g?.salary === '$40/hr')
+  check('the most advanced status wins', g?.status === 'applied')
+  check('the singleton is returned as the same object', folded.includes(loner))
+  const twinA = job({ url: 'https://example.com/jobs/77?utm_source=x' })
+  const twinB = job({ url: 'https://example.com/jobs/77?ref=Simplify' })
+  check('control: groupNearDuplicates pairs two rows with one application target', groupNearDuplicates([twinA, twinB]).length === 1)
+  check('foldByCluster keeps them apart until the resolver says otherwise', foldByCluster([twinA, twinB]).length === 2)
+  check('byNewest sorts newest first, ties by id descending',
+    [older, newer].sort(byNewest)[0] === newer
+    && byNewest({ found_at: 't', id: 'b' }, { found_at: 't', id: 'a' }) < 0)
+}
+
+console.log('\n-- applyChanges: the feed is authoritative and touches only what it must --')
+{
+  const acme = job({ company: 'Acme', status: 'applied' })
+  const beta = job({ company: 'Beta Labs', title: 'Data Intern' })
+  const current = groupNearDuplicates([acme, beta])
+  const next = applyChanges(current, [{ ...acme, status: 'new' }], [])
+  check('an upsert replaces the held row outright, even to a less advanced status',
+    next.find((g) => g.id === acme.id)?.status === 'new',
+    'Reset to new on another device must come through')
+  check('the group the batch cannot touch is the same object',
+    next.find((g) => g.id === beta.id) === current.find((g) => g.id === beta.id))
+  check('an empty batch returns the same array', applyChanges(current, [], []) === current)
+  check('removing an id nobody holds returns the same array', applyChanges(current, [], ['nobody']) === current)
+
+  const lead = job({ company: 'Gamma', url: 'https://gamma.example/jobs/9?ref=a' })
+  const dupe = job({ company: 'Gamma', url: 'https://gamma.example/jobs/9?ref=b' })
+  const g = groupNearDuplicates([lead, dupe])
+  check('control: the two Gamma rows group with the newer one leading', g.length === 1 && g[0].id === lead.id)
+  const after = applyChanges(g, [], [lead.id])
+  check('removing the leader leaves the duplicate as the row',
+    after.length === 1 && after[0].id === dupe.id && !after[0].duplicates)
+  check('removing every member empties the list', applyChanges(g, [], [lead.id, dupe.id]).length === 0)
+
+  const held = job({ company: 'Delta Airlines', cluster_id: 'k9', title: 'Flight Software Intern' })
+  const twin = job({ company: 'DAL', cluster_id: 'k9', title: 'Embedded Intern', location: 'Atlanta, GA' })
+  const joined = applyChanges(groupNearDuplicates([held]), [twin], [])
+  check('a row carrying a held cluster_id joins that group with nothing else in common',
+    joined.length === 1 && joined[0].duplicates?.length === 1,
+    'different company spelling, title, location: only the resolver links them')
+  check('mergeIncoming reaches a group through its cluster_id too',
+    mergeIncoming(groupNearDuplicates([held]), [twin]).length === 1)
+  const fresh = job({ company: 'Epsilon', cluster_id: null })
+  const added = applyChanges(current, [fresh], [])
+  check('a brand-new row becomes its own group', added.length === 3 && added.some((x) => x.id === fresh.id))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

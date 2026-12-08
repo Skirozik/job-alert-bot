@@ -690,26 +690,101 @@ export function mergeGroupedJobs(current: Grouped[], incoming: Job[]): Grouped[]
  */
 export function mergeIncoming(current: Grouped[], incoming: Job[]): Grouped[] {
   if (!incoming.length) return current
+  const { kept, affected } = splitTouched(current, touchKeys(incoming))
+  return [...mergeGroupedJobs(affected, incoming), ...kept]
+}
 
+/** Everything a row could pair with: its own id, its application target, its
+ *  resolver cluster, and every company word it shares a bucket with. */
+function touchKeys(rows: Iterable<Job>, ids: Iterable<string> = []): Set<string> {
   const keys = new Set<string>()
-  const ids = new Set<string>()
-  for (const job of incoming) {
-    ids.add(job.id)
+  for (const id of ids) keys.add(`id:${id}`)
+  for (const job of rows) {
+    keys.add(`id:${job.id}`)
     keys.add(`target:${canonicalTargetKey(job)}`)
+    if (job.cluster_id) keys.add(`cluster:${job.cluster_id}`)
     for (const key of companyBucketKeys(job)) keys.add(key)
   }
-  const touched = (job: Job): boolean =>
-    ids.has(job.id)
-    || keys.has(`target:${canonicalTargetKey(job)}`)
-    || companyBucketKeys(job).some((key) => keys.has(key))
+  return keys
+}
 
+function touches(job: Job, keys: Set<string>): boolean {
+  return keys.has(`id:${job.id}`)
+    || keys.has(`target:${canonicalTargetKey(job)}`)
+    || (!!job.cluster_id && keys.has(`cluster:${job.cluster_id}`))
+    || companyBucketKeys(job).some((key) => keys.has(key))
+}
+
+function splitTouched(current: Grouped[], keys: Set<string>): { kept: Grouped[]; affected: Grouped[] } {
   const kept: Grouped[] = []
   const affected: Grouped[] = []
   for (const group of current) {
-    const hit = touched(group) || (group.duplicates ?? []).some(touched)
+    const hit = touches(group, keys) || (group.duplicates ?? []).some((d) => touches(d, keys))
     ;(hit ? affected : kept).push(group)
   }
-  return [...mergeGroupedJobs(affected, incoming), ...kept]
+  return { kept, affected }
+}
+
+/* ── The browser's replica ───────────────────────────────────────────────
+   The dashboard holds the whole working set as groups and keeps it current
+   from the change feed (lib/replicaState.ts). Two operations: build the
+   groups from raw rows once, and apply a batch of changes without touching
+   the groups the batch cannot affect. */
+
+/** Newest first, ties by id descending: the order pages arrive in, and the
+ *  order every grouping here assumes so the leader is the newest copy. */
+export const byNewest = (a: Pick<Job, 'found_at' | 'id'>, b: Pick<Job, 'found_at' | 'id'>): number =>
+  a.found_at > b.found_at ? -1 : a.found_at < b.found_at ? 1 : a.id > b.id ? -1 : a.id < b.id ? 1 : 0
+
+function assemble(members: Job[]): Grouped {
+  if (members.length === 1) return members[0]
+  const sorted = [...members].sort(byNewest)
+  const [leader, ...duplicates] = sorted
+  return { ...leader, ...mergeDisplayFields(sorted), status: effectiveStatus(sorted), duplicates }
+}
+
+/** Group by the resolver's answer alone. O(n) and no matching: rows that
+ *  share a cluster_id are one posting, every other row is its own. This is
+ *  what makes holding 8,000 rows in the browser cheap -- groupNearDuplicates
+ *  over the same rows is pairwise inside company buckets and took 1.4-2.5 s.
+ *  Rows the resolver has not seen yet (null cluster_id, minutes old) are
+ *  matched separately by applyChanges over the few groups they could join. */
+export function foldByCluster(jobs: Job[]): Grouped[] {
+  const byKey = new Map<string, Job[]>()
+  for (const job of jobs) {
+    const key = job.cluster_id ?? job.id
+    const members = byKey.get(key)
+    if (members) members.push(job)
+    else byKey.set(key, [job])
+  }
+  return [...byKey.values()].map(assemble)
+}
+
+/** Apply one batch from the change feed: `upserts` are rows in their CURRENT
+ *  server state and replace whatever was held under the same id outright
+ *  (a status can go backwards here -- Reset to new on another device -- and
+ *  must); `removed` are ids that left the working set or were deleted.
+ *
+ *  Like mergeIncoming, only the groups the batch can touch are flattened and
+ *  regrouped; every other group is returned as the same object. Local
+ *  optimistic state is NOT this function's concern: statusMutations.ts
+ *  overlays it on top of what this returns. */
+export function applyChanges(current: Grouped[], upserts: Job[], removed: Iterable<string>): Grouped[] {
+  const gone = new Set(removed)
+  if (!upserts.length && !gone.size) return current
+  const { kept, affected } = splitTouched(current, touchKeys(upserts, gone))
+  if (!affected.length && !upserts.length) return current
+
+  const byId = new Map<string, Job>()
+  for (const group of affected) {
+    const { duplicates = [], ...leader } = group
+    byId.set(leader.id, leader as Job)
+    for (const job of duplicates) byId.set(job.id, job)
+  }
+  for (const job of upserts) byId.set(job.id, job)
+  for (const id of gone) byId.delete(id)
+
+  return [...groupNearDuplicates([...byId.values()].sort(byNewest)), ...kept]
 }
 
 /* ── Write-time clustering ───────────────────────────────────────────────
