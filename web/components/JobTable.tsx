@@ -71,6 +71,7 @@ function SortHead({
 
 export function JobTable({
   rows, cols, selectedId, pendingIds, onSelect, onStatus, sort, dir, onSort, emptyMessage,
+  loading = false, hasMore = false, total, onNearEnd,
 }: {
   rows: Grouped[]
   cols: Record<OptionalCol, boolean>
@@ -80,8 +81,23 @@ export function JobTable({
   onStatus: (id: string, s: Status) => void
   sort: SortKey; dir: SortDir; onSort: (c: SortKey) => void
   emptyMessage: string
+  /** A page of this view is on its way. */
+  loading?: boolean
+  /** The view has rows older than the ones held; scrolling near the end asks
+   *  for them through onNearEnd. */
+  hasMore?: boolean
+  /** The server's count for the view, for the "N of M" footer. Omitted when
+   *  a filter is on, because the visible rows are then a subset. */
+  total?: number
+  onNearEnd?: () => void
 }) {
   const isMobile = useIsMobile()
+  // Refs so the scroll listener below never has to be re-bound when these
+  // change; it reads them at scroll time.
+  const onNearEndRef = useRef(onNearEnd)
+  onNearEndRef.current = onNearEnd
+  const hasMoreRef = useRef(hasMore)
+  hasMoreRef.current = hasMore
 
   // Fixed column widths per the spec; Role takes the remainder.
   const W = {
@@ -136,6 +152,11 @@ export function JobTable({
       const start = Math.max(0, Math.floor(top / ROW_PX) - OVERSCAN)
       const end = Math.min(rows.length, Math.ceil((top + h) / ROW_PX) + OVERSCAN)
       setRange(prev => (prev.start === start && prev.end === end ? prev : { start, end }))
+      // The window has reached the last held rows and the view has older
+      // ones: ask for the next page. The caller ignores repeats while one
+      // is in flight, and a page landing changes rows.length, which re-runs
+      // this and asks again if the user is still at the bottom.
+      if (hasMoreRef.current && end >= rows.length - OVERSCAN) onNearEndRef.current?.()
     }
     recompute()
     el?.addEventListener('scroll', recompute, { passive: true })
@@ -155,7 +176,7 @@ export function JobTable({
   if (!rows.length) {
     return (
       <div style={{ padding: 'var(--s8) var(--s4)', fontSize: 'var(--text-data)', color: 'var(--fg-subtle)' }}>
-        {emptyMessage}
+        {loading || hasMore ? 'Loading…' : emptyMessage}
       </div>
     )
   }
@@ -363,6 +384,22 @@ export function JobTable({
         )
       })}
       {padBottom > 0 && <div style={{ height: padBottom }} aria-hidden />}
+      {/* Footer, OUTSIDE the windowed arithmetic (it sits after the bottom
+          spacer), so ROW_PX stays exact. Says how much of the view is held
+          and whether more is on its way. */}
+      {(hasMore || loading || (total !== undefined && total > rows.length)) && (
+        <div role="status" aria-live="polite" className="flex items-center"
+             style={{ height: 'var(--row-h)', padding: '0 var(--s4)', fontSize: 'var(--text-meta)',
+                      color: 'var(--fg-subtle)', borderBottom: '1px solid var(--border)' }}>
+          {loading
+            ? 'Loading more…'
+            : total !== undefined
+              // A fixed locale: the server and the browser must print the same
+              // digits or React reports a hydration mismatch.
+              ? `Showing ${rows.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`
+              : hasMore ? 'Scroll for older rows' : ''}
+        </div>
+      )}
     </div>
   )
 }

@@ -499,25 +499,35 @@ export type SortKey = 'company' | 'title' | 'location' | 'found_at' | 'salary'
 export type SortDir = 'asc' | 'desc'
 
 export function sortJobs(rows: Job[], key: SortKey, dir: SortDir): Job[] {
-  const s = [...rows]
-  s.sort((a, b) => {
-    let r: number
-    if (key === 'found_at') r = new Date(a.found_at).getTime() - new Date(b.found_at).getTime()
-    else if (key === 'salary') {
-      const av = annualSalary(a.salary)
-      const bv = annualSalary(b.salary)
+  // Keys are computed ONCE per row, then the sort compares numbers. The old
+  // comparator re-parsed a Date (or ran the salary regexes) on every
+  // comparison: O(N log N) parses for a sort that only needs O(N).
+  if (key === 'salary') {
+    const keyed = rows.map((j) => ({ j, s: annualSalary(j.salary), t: Date.parse(j.found_at) }))
+    keyed.sort((a, b) => {
       // A row with no figure sorts LAST in BOTH directions, so these returns
       // deliberately skip the dir flip below. 45% of To apply has no salary,
       // and flipping them would bury every paying job under 1,600 blanks the
       // moment you asked for highest first.
-      if (av === null && bv === null) {
-        return new Date(b.found_at).getTime() - new Date(a.found_at).getTime()
-      }
-      if (av === null) return 1
-      if (bv === null) return -1
-      r = av - bv
-    }
-    else r = (a[key] ?? '').localeCompare(b[key] ?? '', undefined, { sensitivity: 'base' })
+      if (a.s === null && b.s === null) return b.t - a.t
+      if (a.s === null) return 1
+      if (b.s === null) return -1
+      const r = a.s - b.s
+      return dir === 'asc' ? r : -r
+    })
+    return keyed.map((k) => k.j)
+  }
+  if (key === 'found_at') {
+    const keyed = rows.map((j) => ({ j, t: Date.parse(j.found_at) }))
+    keyed.sort((a, b) => (dir === 'asc' ? a.t - b.t : b.t - a.t))
+    return keyed.map((k) => k.j)
+  }
+  // One collator for the whole sort. localeCompare with an options object
+  // builds one per call, which is V8's slow path.
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base' })
+  const s = [...rows]
+  s.sort((a, b) => {
+    const r = collator.compare(a[key] ?? '', b[key] ?? '')
     return dir === 'asc' ? r : -r
   })
   return s

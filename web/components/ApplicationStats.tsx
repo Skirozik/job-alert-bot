@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo } from 'react'
-import type { Job } from '@/types/job'
+import type { Status, SuggestedResume } from '@/types/job'
 import { APPLIED_OR_LATER, GOT_A_REPLY } from '@/types/job'
 
 /* 560 applications had been sent with nothing recorded about what came back, so
@@ -9,14 +9,23 @@ import { APPLIED_OR_LATER, GOT_A_REPLY } from '@/types/job'
    direct-to-ATS beat LinkedIn Easy Apply, does the AI resume convert better
    than General -- could not be answered at all.
 
-   Everything here derives from rows the page already holds. No extra query, no
-   extra egress; this dashboard hit 192% of its Supabase quota once and is not
-   going back. */
+   The rows come from /api/jobs/stats, five columns per application ever sent,
+   fetched once the first time a tracking view is shown. They used to derive
+   from the page's own list, which held every row; it no longer does. */
+
+/** Exactly what this block reads. The route selects these and nothing else. */
+export type StatsRow = {
+  id: string
+  status: Status
+  url: string
+  apply_url: string | null
+  suggested_resume?: SuggestedResume | null
+}
 
 /** Where the application was actually submitted. Derived from the apply URL,
  *  because there is no platform column and adding one would mean a migration
  *  plus a backfill of 63k rows to answer a question this answers for free. */
-function platform(j: Job): string {
+function platform(j: StatsRow): string {
   const u = (j.apply_url || j.url || '').toLowerCase()
   const known: [string, string][] = [
     ['greenhouse', 'Greenhouse'], ['lever.co', 'Lever'], ['ashbyhq', 'Ashby'],
@@ -30,7 +39,7 @@ function platform(j: Job): string {
 
 type Row = { key: string; sent: number; replies: number }
 
-function tally(jobs: Job[], keyOf: (j: Job) => string): Row[] {
+function tally(jobs: StatsRow[], keyOf: (j: StatsRow) => string): Row[] {
   const m = new Map<string, Row>()
   for (const j of jobs) {
     const k = keyOf(j)
@@ -86,9 +95,11 @@ function Headline({ n, label }: { n: number; label: string }) {
   )
 }
 
-export function ApplicationStats({ jobs }: { jobs: Job[] }) {
+/** Renders nothing until the rows arrive, and nothing when there is nothing
+ *  sent yet. */
+export function ApplicationStats({ rows }: { rows: StatsRow[] | null }) {
   const stats = useMemo(() => {
-    const sent = jobs.filter((j) => APPLIED_OR_LATER.includes(j.status))
+    const sent = (rows ?? []).filter((j) => APPLIED_OR_LATER.includes(j.status))
     return {
       sent,
       replies: sent.filter((j) => GOT_A_REPLY.includes(j.status)).length,
@@ -97,9 +108,9 @@ export function ApplicationStats({ jobs }: { jobs: Job[] }) {
       bySource: tally(sent, platform),
       byResume: tally(sent, (j) => j.suggested_resume || 'General'),
     }
-  }, [jobs])
+  }, [rows])
 
-  if (!stats.sent.length) return null
+  if (!rows || !stats.sent.length) return null
   const rate = Math.round((stats.replies / stats.sent.length) * 100)
 
   return (

@@ -1,5 +1,5 @@
 /**
- * Guards the explicit column list in lib/jobQueries.ts (used by app/page.tsx and the backlog route).
+ * Guards the explicit column list in lib/jobQueries.ts (used by app/page.tsx and the /api/jobs routes).
  *
  * Two failure modes, both silent:
  *
@@ -53,18 +53,20 @@ check('suggested_resume is NOT in COLS_BASE', !cols.includes('suggested_resume')
   'only the original schema has it; it belongs in COLS_FULL with a fallback')
 check('COLS_FULL adds it on top of the base',
   /const COLS_FULL = `\$\{COLS_BASE\},suggested_resume`/.test(src))
-check('fetchJobs retries without it on a 400',
-  src.includes("query.includes(',suggested_resume')")
-  && src.includes("query.replace(',suggested_resume', '')"),
+check('suggested_resume is declared optional, so a 42703 naming it is retried without it',
+  /OPTIONAL_COLS[^\n]*=\s*\[\s*'suggested_resume'\s*\]/.test(src)
+  && src.includes('missingColumn(detail)') && src.includes('dropColumn(query, col)'),
   'without the retry, User A and User C get an empty dashboard')
 
 // ── description must never come back ─────────────────────────────────────
 check('description is NOT selected', !cols.includes('description'),
   '90% of the compressed bytes; nothing renders it')
 check('...nor in COLS_FULL', !/COLS_FULL[^\n]*description/.test(src))
-check('no query still uses select=* unslimmed',
-  !/fetchPaged\(url, key, 'select=\*/.test(src),
-  'every fetch must go through slimSelect')
+check('no query still uses select=*',
+  !/select=\*/.test(src.replace(/\/\*\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').replace(/replace\([^)]*\)/g, '')),
+  'every page query is built from the explicit column list')
+check('pages are fetched by keyset, never by offset',
+  src.includes('buildPageQuery(') && !/offset=\$\{i \* PAGE\}/.test(src))
 
 // ── The columns the UI reads must all be present ─────────────────────────
 for (const needed of ['id', 'title', 'company', 'location', 'tier', 'reason',

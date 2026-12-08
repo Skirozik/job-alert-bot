@@ -663,3 +663,37 @@ export function mergeGroupedJobs(current: Grouped[], incoming: Job[]): Grouped[]
     ),
   )
 }
+
+/** Merge a small batch into the grouped list WITHOUT regrouping everything.
+ *
+ * mergeGroupedJobs flattens and regroups the whole list, which is right when
+ * the list is small and ruinous when it is not: 1.4-2.5 s over 7-9k rows,
+ * measured on a desktop. The pairwise matcher can only ever pair an incoming
+ * row with a group that shares an application target or a company token with
+ * it, so only those groups are flattened and regrouped together with the
+ * batch; every other group is returned as the same object. Same id and status
+ * rules as mergeGroupedJobs.
+ */
+export function mergeIncoming(current: Grouped[], incoming: Job[]): Grouped[] {
+  if (!incoming.length) return current
+
+  const keys = new Set<string>()
+  const ids = new Set<string>()
+  for (const job of incoming) {
+    ids.add(job.id)
+    keys.add(`target:${canonicalTargetKey(job)}`)
+    for (const key of companyBucketKeys(job)) keys.add(key)
+  }
+  const touched = (job: Job): boolean =>
+    ids.has(job.id)
+    || keys.has(`target:${canonicalTargetKey(job)}`)
+    || companyBucketKeys(job).some((key) => keys.has(key))
+
+  const kept: Grouped[] = []
+  const affected: Grouped[] = []
+  for (const group of current) {
+    const hit = touched(group) || (group.duplicates ?? []).some(touched)
+    ;(hit ? affected : kept).push(group)
+  }
+  return [...mergeGroupedJobs(affected, incoming), ...kept]
+}

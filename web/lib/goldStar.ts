@@ -301,7 +301,7 @@ function salaryClearsBar(salary: string | null | undefined): boolean {
  * Reasons rather than a boolean so the drawer can say WHY — a badge with no
  * explanation is one you learn to ignore. Order is stable so the shared parity
  * fixture can compare lists directly against the Python side. */
-export function starReasons(job: Job): StarReason[] {
+function computeStarReasons(job: Job): StarReason[] {
   // TWO gates, both before any signal, so neither can be reordered below one.
   //
   // 1. Easy Apply reuses the resume already on file, so one curated for it is
@@ -317,6 +317,21 @@ export function starReasons(job: Job): StarReason[] {
   if (STARRED_COMPANIES.has(normCompany(job.company))) out.push('company')
   if (salaryClearsBar(job.salary)) out.push('salary')
   if (job.suggested_resume === 'Mobile' || MOBILE_TITLE.test(job.title ?? '')) out.push('mobile')
+  return out
+}
+
+/* Rows are immutable objects (a status change creates a new one), so the
+   answer for a given object never changes and is remembered per object. The
+   table asks for every visible row on every render and the star filter asks
+   for every row; without this each ask re-ran the salary regexes. A WeakMap
+   lets the rows be collected as usual. */
+const STAR_CACHE = new WeakMap<Job, StarReason[]>()
+
+export function starReasons(job: Job): StarReason[] {
+  const hit = STAR_CACHE.get(job)
+  if (hit) return hit
+  const out = computeStarReasons(job)
+  STAR_CACHE.set(job, out)
   return out
 }
 

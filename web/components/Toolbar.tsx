@@ -106,6 +106,22 @@ export function Toolbar({
   const inputRef = useRef<HTMLInputElement>(null)
   const isMobile = useIsMobile()
 
+  // What is typed is local; the filter sees it 150 ms after the last
+  // keystroke. Each keystroke used to filter and re-sort every held row.
+  const [draft, setDraft] = useState(search)
+  const debounce = useRef<number | null>(null)
+  useEffect(() => { setDraft(search) }, [search])
+  const edit = (v: string) => {
+    setDraft(v)
+    if (debounce.current) window.clearTimeout(debounce.current)
+    debounce.current = window.setTimeout(() => onSearch(v), 150)
+  }
+  const clear = () => {
+    if (debounce.current) window.clearTimeout(debounce.current)
+    setDraft('')
+    onSearch('')
+  }
+
   // "/" focuses search, unless the user is already typing somewhere.
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -168,9 +184,9 @@ export function Toolbar({
         </span>
         <input
           ref={inputRef}
-          value={search}
-          onChange={e => onSearch(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Escape') { onSearch(''); e.currentTarget.blur() } }}
+          value={draft}
+          onChange={e => edit(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Escape') { clear(); e.currentTarget.blur() } }}
           placeholder={isMobile ? 'Search company or role…' : 'Search company or role…    /'}
           aria-label="Search company or role"
           className="w-full"

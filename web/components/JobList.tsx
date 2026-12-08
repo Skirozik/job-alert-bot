@@ -5,10 +5,11 @@ import { useRouter, useSearchParams, usePathname } from 'next/navigation'
 import { Sidebar } from './Sidebar'
 import { Toolbar } from './Toolbar'
 import { JobTable } from './JobTable'
-import { ApplicationStats } from './ApplicationStats'
+import { ApplicationStats, type StatsRow } from './ApplicationStats'
 import { JobDrawer } from './JobDrawer'
 import type { Job, Status } from '@/types/job'
-import { mergeGroupedJobs, type Grouped } from '@/lib/dupes'
+import { APPLIED_OR_LATER } from '@/types/job'
+import { mergeIncoming, type Grouped } from '@/lib/dupes'
 import {
   applyGroupStatus, groupMemberIds, overlayStatusMutations,
   reconcileServerJobs, type StatusMutation,
@@ -20,32 +21,29 @@ import {
   type SortKey, type SortDir,
 } from '@/lib/jobView'
 import { matchesStar, type StarFilter } from '@/lib/goldStar'
+import { VIEWS, viewsOf, adjustCounts, FIRST_PAGE, SCROLL_PAGE, type Cursor } from '@/lib/viewQuery'
+import { appendPage, replaceHead, flattenViews, type Pages } from '@/lib/pageState'
 
-// 30 minutes for the full refresh, 15 seconds for the delta. See the two
-// polling effects below for why those are the numbers. The delta endpoint's
-// MAX_LOOKBACK_MS is tied to FULL_POLL_MS -- change them together.
+/* ── Cadence ──────────────────────────────────────────────────────────────
+   15 s: the delta poll, which is how new rows arrive from every source.
+   60 s: how often a poll also asks for the sidebar counts (nine index scans
+         on a project without the counts view; one request with it).
+   30 min: re-read the current view's first page, and re-read a view that
+         has not been refreshed for that long when it is revisited. This used
+         to be a full server render of every row; it is now one ~70 KB page.
+   The delta endpoint's MAX_LOOKBACK_MS is tied to FULL_POLL_MS -- change
+   them together. */
 const FULL_POLL_MS = 30 * 60_000
 const DELTA_POLL_MS = 15_000
-// Floor between count-triggered reconcile refreshes. A systematic local/server
-// count disagreement must degrade to "one extra refresh", never a loop.
+const COUNTS_EVERY_MS = 60_000
+const STALE_VIEW_MS = FULL_POLL_MS
+// Floor between count-triggered reconcile re-reads. A systematic local/server
+// count disagreement must degrade to "one extra page", never a loop.
 const RECONCILE_MIN_MS = 2 * 60_000
-
-const VIEWS: ViewKey[] = ['to-apply','caveat','my-list','applied','saved','dismissed',
-                          'heard-back','interview','offer','rejected']
-
-/** Source rows (leaders AND duplicates) matching the delta endpoint's server
- *  predicate: status=new, tier APPLY/APPLY_CAVEAT. Must count exactly what
- *  the server counts or the reconcile check would refresh forever. */
-function countActionable(rows: Grouped[]): number {
-  let n = 0
-  const actionable = (j: Job) =>
-    (j.status ?? 'new') === 'new' && (j.tier === 'APPLY' || j.tier === 'APPLY_CAVEAT')
-  for (const row of rows) {
-    if (actionable(row)) n++
-    for (const d of row.duplicates ?? []) if (actionable(d)) n++
-  }
-  return n
-}
+// How long a confirmed status write keeps overriding what the server says
+// for its rows. Long enough for any page response that started before the
+// click to land and be overruled; short enough that the ledger empties.
+const LEDGER_TTL_MS = 60_000
 
 const EMPTY: Record<ViewKey, string> = {
   'to-apply':  'Nothing clean to apply to right now.',
@@ -76,88 +74,174 @@ const TOASTS: Partial<Record<Status, string>> = {
    the page to report on work that is already done. */
 const TRACKING_VIEWS: ViewKey[] = ['applied','heard-back','interview','offer','rejected']
 
+/** Keep the stats block right after a status click without refetching it:
+ *  rows moving into applied-or-later are added from the group's own fields,
+ *  rows moving out are dropped. */
+function patchStats(rows: StatsRow[], group: Grouped | undefined, ids: string[], status: Status): StatsRow[] {
+  const members = group ? [group, ...(group.duplicates ?? [])] : []
+  const touched = new Set(ids)
+  const kept = rows.filter((r) => !touched.has(r.id))
+  if (!APPLIED_OR_LATER.includes(status)) return kept
+  const added: StatsRow[] = ids.map((id) => {
+    const m = members.find((j) => j.id === id)
+    const prev = rows.find((r) => r.id === id)
+    return {
+      id, status,
+      url: m?.url ?? prev?.url ?? '',
+      apply_url: m?.apply_url ?? prev?.apply_url ?? null,
+      suggested_resume: m?.suggested_resume ?? prev?.suggested_resume ?? null,
+    }
+  })
+  return [...added, ...kept]
+}
+
 export function JobList({
-  initialJobs, personaLabel, personaSub, backlogBefore,
+  initialView, initialJobs, initialNext, initialError, personaLabel, personaSub,
 }: {
+  /** The view the server rendered: the one in the URL, or To apply. */
+  initialView: ViewKey
+  /** Its first page, grouped and stripped. */
   initialJobs: Grouped[]
+  /** Where that page ends, or null when the whole view fit in it. */
+  initialNext: Cursor | null
+  initialError?: string
   personaLabel?: string
   personaSub?: string
-  /** The page's review cutoff; older review rows and dismissed rows load from
-   *  /api/jobs/backlog after the first paint. */
-  backlogBefore?: string
 }) {
   const router = useRouter()
   const pathname = usePathname()
   const params = useSearchParams()
 
+  /* ── What the browser holds ───────────────────────────────────────────
+     One entry per view the user has opened: the rows fetched so far, newest
+     first, and the cursor of the next page. The server rendered page 1 of
+     initialView; everything else arrives through /api/jobs/page on demand
+     (first visit to a view, scrolling near the end, a filter that needs the
+     whole view). Nothing is ever downloaded that was not asked for. */
+  const pagesRef = useRef<Pages>({
+    [initialView]: { rows: initialJobs, next: initialNext, loadedAt: Date.now() },
+  })
+  // Rows the 15 s poll brought in since the view they belong to was last
+  // read. Merged on top of the pages; pruned when a page re-read holds them.
+  const deltaRef = useRef<Job[]>([])
+  const inFlight = useRef(new Set<ViewKey>())
+
   const [jobs, setJobs] = useState<Grouped[]>(initialJobs)
   const jobsRef = useRef<Grouped[]>(initialJobs)
   const statusLedger = useRef(new Map<string, StatusMutation>())
+  const confirmedAt = useRef(new Map<number, number>())
   const mutationSequence = useRef(0)
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set())
+  const [loadingViews, setLoadingViews] = useState<ReadonlySet<ViewKey>>(() => new Set())
+  // The server's own count of every view, from the poll. Null until the
+  // first poll answers (about a second after mount); the sidebar shows the
+  // count of held rows until then.
+  const [serverCounts, setServerCounts] = useState<Record<ViewKey, number> | null>(null)
+  // What the server's counts SHOULD be, given everything seen since they
+  // were last read: delta rows add, status clicks move. A server answer that
+  // disagrees means something happened that the poll cannot carry.
+  const expectedCounts = useRef<Record<ViewKey, number> | null>(null)
+  const countsAskedAt = useRef(0)
+  const [statsRows, setStatsRows] = useState<StatsRow[] | null>(null)
   /* Mobile nav. Lives here rather than in Sidebar because the toggle that
      opens it sits in the Toolbar — two siblings, so the state has to be
      above both. Always false on desktop, where Sidebar ignores it. */
   const [navOpen, setNavOpen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(initialError ?? null)
   const [lastSynced, setLastSynced] = useState(() => new Date().toISOString())
   const deltaCursor = useRef(new Date(Date.now() - 60_000).toISOString())
 
   // Every producer of client job state goes through one synchronous ref. This
   // prevents two rapid actions from both reading the same pre-click render and
-  // lets async poll/refresh responses reconcile against the newest local list.
+  // lets async poll/page responses reconcile against the newest local list.
   const updateJobs = useCallback((updater: (current: Grouped[]) => Grouped[]) => {
     const next = updater(jobsRef.current)
     jobsRef.current = next
     setJobs(next)
   }, [])
 
-  /* The list is built from three sources, and rebuilt whenever one changes:
-       head    - what the server rendered (tracked jobs + recent review jobs)
-       backlog - older review jobs and dismissed jobs, fetched after first paint
-       delta   - rows the 15 s poll has brought in since the last server render
-     Rebuilding from sources, rather than patching the current list, is what
-     keeps a full refresh from dropping the backlog: the refresh replaces only
-     `head`, and the backlog it already holds stays in until its own re-fetch
-     lands. Status changes survive because the ledger is re-applied on top. */
-  const headRef = useRef<Grouped[]>(initialJobs)
-  const backlogRef = useRef<Grouped[]>([])
-  const deltaRef = useRef<Job[]>([])
-  const backlogLoaded = useRef(false)
-  const backlogSeq = useRef(0)
-
-  const compose = useCallback((): Grouped[] => {
-    const head = headRef.current
-    const headIds = new Set<string>()
-    for (const row of head) for (const id of groupMemberIds(row)) headIds.add(id)
-    // The backlog arrives already grouped by the server, so it is APPENDED, not
-    // merged: re-grouping ~9k rows here took 1.4-2.5 s on a desktop. A group
-    // sharing any row with the head is left out; the head copy is the fresher
-    // render (a job that moved, e.g. was applied to on another device).
-    const backlog = backlogRef.current.filter(g => !groupMemberIds(g).some(id => headIds.has(id)))
-    let next = backlog.length ? [...head, ...backlog] : head
-    // Delta rows are few and recent; merging them keeps duplicate grouping.
-    if (deltaRef.current.length) next = mergeGroupedJobs(next, deltaRef.current)
-    return overlayStatusMutations(next, statusLedger.current)
+  // A confirmed status write stays pinned over server answers for
+  // LEDGER_TTL_MS, then lets go. Before, it stayed until a full server render
+  // reported the new status for every id; there is no full render any more,
+  // and a row that left its view never shows up in that view's page again.
+  const pruneLedger = useCallback(() => {
+    const cutoff = Date.now() - LEDGER_TTL_MS
+    statusLedger.current.forEach((m, id) => {
+      if (m.phase === 'confirmed' && (confirmedAt.current.get(m.mutationId) ?? Infinity) < cutoff) {
+        statusLedger.current.delete(id)
+      }
+    })
   }, [])
 
-  const loadBacklog = useCallback(async (before: string | undefined) => {
-    if (!before) { backlogLoaded.current = true; return }
-    const seq = ++backlogSeq.current
+  /* The list is rebuilt from its sources whenever one changes: every view's
+     pages, deduplicated by id, then the delta rows merged into whichever
+     groups they can pair with, then the status ledger on top. Rebuilding
+     from sources rather than patching is what lets a page re-read replace
+     only its own slice without disturbing the rest. */
+  const compose = useCallback((): Grouped[] => {
+    pruneLedger()
+    let next = flattenViews(pagesRef.current)
+    if (deltaRef.current.length) next = mergeIncoming(next, deltaRef.current)
+    return overlayStatusMutations(next, statusLedger.current)
+  }, [pruneLedger])
+
+  const pruneDelta = useCallback(() => {
+    if (!deltaRef.current.length) return
+    const held = new Set<string>()
+    for (const row of flattenViews(pagesRef.current)) for (const id of groupMemberIds(row)) held.add(id)
+    deltaRef.current = deltaRef.current.filter((j) => !held.has(j.id))
+  }, [])
+
+  const setLoading = useCallback((view: ViewKey, on: boolean) => {
+    setLoadingViews((s) => {
+      if (s.has(view) === on) return s
+      const n = new Set(s)
+      if (on) n.add(view); else n.delete(view)
+      return n
+    })
+  }, [])
+
+  /** Fetch one page of a view. 'head' re-reads the newest slice and replaces
+   *  it; 'more' appends the page after the view's cursor. One request per
+   *  view at a time. */
+  const loadPage = useCallback(async (view: ViewKey, mode: 'head' | 'more'): Promise<void> => {
+    const cur = pagesRef.current[view]
+    if (mode === 'more' && (!cur || !cur.next)) return
+    if (inFlight.current.has(view)) return
+    inFlight.current.add(view)
+    setLoading(view, true)
     try {
-      const res = await fetch(`/api/jobs/backlog?before=${encodeURIComponent(before)}`, { cache: 'no-store' })
-      if (!res.ok) return
-      const body = await res.json() as { jobs: Grouped[] }
-      // A newer render started its own fetch; this answer is for an old cutoff.
-      if (seq !== backlogSeq.current) return
-      backlogRef.current = body.jobs
-      backlogLoaded.current = true
+      const sp = new URLSearchParams({ view, limit: String(mode === 'head' ? FIRST_PAGE : SCROLL_PAGE) })
+      if (mode === 'more' && cur?.next) {
+        sp.set('before', cur.next.found_at)
+        sp.set('beforeId', cur.next.id)
+      }
+      const res = await fetch(`/api/jobs/page?${sp}`, { cache: 'no-store' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const body = await res.json() as { rows: Grouped[]; next: Cursor | null }
+      const reconciled = reconcileServerJobs(body.rows, statusLedger.current)
+      if (reconciled.acknowledgedMutationIds.size) {
+        statusLedger.current.forEach((mutation, id) => {
+          if (reconciled.acknowledgedMutationIds.has(mutation.mutationId)) statusLedger.current.delete(id)
+        })
+      }
+      const now = Date.now()
+      const latest = pagesRef.current[view]
+      pagesRef.current[view] = mode === 'head'
+        ? replaceHead(latest, reconciled.jobs, body.next, now)
+        : appendPage(latest, reconciled.jobs, body.next, now)
+      pruneDelta()
       updateJobs(() => compose())
-    } catch {
-      // Keep whatever backlog is already held; the next full refresh retries.
+      setLastSynced(new Date(now).toISOString())
+      setSaveError((e) => (e?.startsWith('Could not load') ? null : e))
+    } catch (err) {
+      setSaveError(`Could not load jobs: ${err instanceof Error ? err.message : 'unknown error'}`)
+    } finally {
+      inFlight.current.delete(view)
+      setLoading(view, false)
     }
-  }, [compose, updateJobs])
+  }, [compose, pruneDelta, setLoading, updateJobs])
 
   /* ── View state ───────────────────────────────────────────────────────
      LOCAL STATE is the source of truth; the URL is a mirror written after the
@@ -202,8 +286,8 @@ export function JobList({
   // router.replace() triggers a Next server round-trip on every click; with
   // 2262 rows mounted that queued behind the render and the address bar lagged
   // 7.2s, so copying the URL straight after a click gave the previous view.
-  // Nothing here needs the server — the data is already client-side and the
-  // URL is purely a bookmark — so this writes it synchronously instead.
+  // Nothing here needs the server — the URL is purely a bookmark — so this
+  // writes it synchronously instead.
   useEffect(() => {
     const sp = new URLSearchParams()
     ;(Object.keys(DEFAULTS) as (keyof ViewState)[]).forEach(k => {
@@ -224,105 +308,124 @@ export function JobList({
     return () => window.removeEventListener('popstate', h)
   }, [readUrl])
 
-  useEffect(() => {
-    const now = new Date()
-    const reconciled = reconcileServerJobs(initialJobs, statusLedger.current)
-    if (reconciled.acknowledgedMutationIds.size) {
-      statusLedger.current.forEach((mutation, id) => {
-        if (reconciled.acknowledgedMutationIds.has(mutation.mutationId)) {
-          statusLedger.current.delete(id)
-        }
-      })
-    }
-    headRef.current = reconciled.jobs
-    // The new render already contains every delta row found before it.
-    deltaRef.current = []
-    updateJobs(() => compose())
-    setLastSynced(now.toISOString())
-    // Deliberate overlap closes the server-render/hydration race. Re-seeing an
-    // id is cheap because mergeGroupedJobs keys by id.
-    deltaCursor.current = new Date(now.getTime() - 60_000).toISOString()
-    void loadBacklog(backlogBefore)
-  }, [initialJobs, backlogBefore, updateJobs, compose, loadBacklog])
+  const viewRef = useRef(view)
+  useEffect(() => { viewRef.current = view }, [view])
 
-  // One full server refresh, stamped so the focus listener below can
-  // rate-limit against it. Declared here because the delta poll is its first
-  // caller (a truncated delta answers with a full refresh).
+  // One re-read of the current view's first page, stamped so the focus
+  // listener below can rate-limit against it. The next poll re-counts too.
   const lastRefresh = useRef(Date.now())
-  const refreshNow = useCallback(() => { lastRefresh.current = Date.now(); router.refresh() }, [router])
-  // The last server count a reconcile refresh was spent on. Comparing against
-  // it means a count that stays wrong triggers exactly one refresh, not one
-  // per poll -- the loop guard the delta effect's comment promises.
-  const lastReconciledCount = useRef<number | null>(null)
+  const refreshNow = useCallback(() => {
+    lastRefresh.current = Date.now()
+    countsAskedAt.current = 0
+    void loadPage(viewRef.current, 'head')
+  }, [loadPage])
 
-  // Delta polling, every source. A full router.refresh() is far too expensive
-  // to run every few seconds; this endpoint returns rows FIRST SEEN since the
-  // cursor and merges them into the current duplicate groups. Applied state
-  // wins during merging, so an in-flight "new" response cannot resurrect a
-  // job the user just marked Applied.
+  // First visit to a view fetches its first page; a view left alone for
+  // STALE_VIEW_MS is re-read when it is shown again.
+  useEffect(() => {
+    const cur = pagesRef.current[view]
+    if (!cur || Date.now() - cur.loadedAt > STALE_VIEW_MS) void loadPage(view, 'head')
+  }, [view, loadPage])
+
+  /* A filter, a search or a sort other than newest-first runs over rows the
+     browser holds, and the browser holds only the pages it has fetched. So
+     while any of those is active and the view has more pages, keep fetching
+     them (400 at a time) until the whole view is here. The alternative was
+     to silently filter 100 rows and call it an answer. */
+  const needsFullView = !!search.trim() || role !== 'all' || source !== 'all' || site !== 'all'
+    || date !== 'all' || star !== 'all' || sort !== 'found_at' || dir !== 'desc'
+  useEffect(() => {
+    if (!needsFullView) return
+    const cur = pagesRef.current[view]
+    if (cur?.next && !inFlight.current.has(view)) void loadPage(view, 'more')
+    // `jobs` is a dependency on purpose: each page that lands changes it, which
+    // re-runs this and fetches the next one until `next` is null.
+  }, [needsFullView, view, jobs, loadPage])
+
+  // The stats block reads every application ever sent, which the list no
+  // longer holds. Fetched once, the first time a tracking view is shown.
+  const showStats = TRACKING_VIEWS.includes(view)
+  useEffect(() => {
+    if (!showStats || statsRows !== null) return
+    let cancelled = false
+    fetch('/api/jobs/stats', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { rows: StatsRow[] } | null) => { if (!cancelled && body) setStatsRows(body.rows) })
+      .catch(() => { /* the block stays hidden; the next tracking view retries */ })
+    return () => { cancelled = true }
+  }, [showStats, statsRows])
+
+  // Delta polling, every source. This endpoint returns rows FIRST SEEN since
+  // the cursor and merges them into the current duplicate groups. Applied
+  // state wins during merging, so an in-flight "new" response cannot
+  // resurrect a job the user just marked Applied.
   //
   // This is how freshly-scraped rows reach the table -- from LinkedIn, the
-  // ATS watcher and the GitHub trackers alike, within 15 seconds. It started
-  // as a LinkedIn-only fast path; widening it is what let the full refresh
-  // below drop from every 5 minutes to every 30.
+  // ATS watcher and the GitHub trackers alike, within 15 seconds.
   //
-  // What the found_at cursor CANNOT see: a row whose tier changed in place --
-  // a PENDING park promoted to APPLY by a later run keeps its original
-  // found_at. Those arrive through the queueCount check below: a promotion
-  // changes the server count, the local count cannot explain it, and one full
-  // refresh reconciles. Guarded three ways against turning into a refresh
-  // loop: never while a status write is in flight (the optimistic overlay
-  // makes counts disagree on purpose), never twice for the same server count,
-  // and never more than once per RECONCILE_MIN_MS.
+  // What the found_at cursor CANNOT see: a row whose tier changed in place (a
+  // PENDING park promoted to APPLY keeps its original found_at), a status
+  // changed on another device, a row archived. Those arrive through the
+  // counts: once a minute the poll also carries the server's count of every
+  // view. The local expectation is the last count plus every delta row and
+  // status click since; a server count that disagrees means something the
+  // delta cannot carry, and one re-read of the current view's first page
+  // answers it. Guarded against looping: never while a status write is in
+  // flight (the optimistic overlay makes counts disagree on purpose) and never
+  // more than once per RECONCILE_MIN_MS.
   useEffect(() => {
     let cancelled = false
-    let inFlight = false
+    let inFlightPoll = false
 
     const pollDelta = async () => {
-      if (cancelled || inFlight || document.visibilityState !== 'visible') return
-      inFlight = true
+      if (cancelled || inFlightPoll || document.visibilityState !== 'visible') return
+      inFlightPoll = true
       try {
-        const res = await fetch(
-          `/api/jobs/updates?after=${encodeURIComponent(deltaCursor.current)}`,
-          { cache: 'no-store' },
-        )
+        const wantCounts = Date.now() - countsAskedAt.current >= COUNTS_EVERY_MS
+        const sp = new URLSearchParams({ after: deltaCursor.current })
+        if (wantCounts) sp.set('counts', '1')
+        const res = await fetch(`/api/jobs/updates?${sp}`, { cache: 'no-store' })
         if (!res.ok) return
         const body = await res.json() as {
-          checkedAt: string, jobs: Job[], truncated?: boolean, queueCount?: number | null,
+          checkedAt: string, jobs: Job[], truncated?: boolean, counts?: Record<ViewKey, number> | null,
         }
         if (cancelled) return
         if (body.jobs.length) {
+          const known = new Set<string>()
+          for (const row of jobsRef.current) for (const id of groupMemberIds(row)) known.add(id)
+          const fresh = body.jobs.filter((j) => !known.has(j.id))
           deltaRef.current = [...deltaRef.current, ...body.jobs]
           updateJobs(current => overlayStatusMutations(
-            mergeGroupedJobs(current, body.jobs),
+            mergeIncoming(current, body.jobs),
             statusLedger.current,
           ))
+          if (expectedCounts.current) {
+            const next = { ...expectedCounts.current }
+            for (const j of fresh) for (const v of viewsOf(j.status, j.tier)) next[v] += 1
+            expectedCounts.current = next
+          }
         }
         deltaCursor.current = body.checkedAt
         setLastSynced(body.checkedAt)
         // The endpoint caps a response at 100 rows. A full page means a burst
         // it could not carry in one answer -- rare, and the one case where a
-        // full refresh is worth its cost rather than waiting for the interval.
+        // re-read is worth its cost rather than waiting for the interval.
         if (body.truncated) refreshNow()
-        // Reconcile check: a server count the local rows cannot explain means
-        // something changed that found_at cannot carry (a PENDING promotion,
-        // a Reset on another device). One full refresh answers it.
-        // Not until the backlog is in: before that the local list is missing
-        // older review rows on purpose, and the counts disagree by design.
-        else if (typeof body.queueCount === 'number'
-                 && backlogLoaded.current
-                 && statusLedger.current.size === 0
-                 && body.queueCount !== countActionable(jobsRef.current)
-                 && body.queueCount !== lastReconciledCount.current
-                 && Date.now() - lastRefresh.current >= RECONCILE_MIN_MS) {
-          lastReconciledCount.current = body.queueCount
-          refreshNow()
+        if (body.counts) {
+          countsAskedAt.current = Date.now()
+          const pending = [...statusLedger.current.values()].some((m) => m.phase === 'pending')
+          const unexplained = expectedCounts.current !== null && !pending
+            && VIEWS.some((v) => body.counts![v] !== expectedCounts.current![v])
+          expectedCounts.current = { ...body.counts }
+          setServerCounts(body.counts)
+          if (unexplained && !body.truncated && Date.now() - lastRefresh.current >= RECONCILE_MIN_MS) {
+            refreshNow()
+          }
         }
       } catch {
-        // The full refresh remains the reconciliation path. A transient delta
-        // failure should not flash an error or disturb rows.
+        // A transient delta failure should not flash an error or disturb rows.
       } finally {
-        inFlight = false
+        inFlightPoll = false
       }
     }
 
@@ -334,35 +437,17 @@ export function JobList({
   // Poll instead of subscribing: NEXT_PUBLIC_* is build-time-inlined and so
   // single-valued, which cannot work on a multi-tenant deployment.
   //
-  // 30 MINUTES. Each full refresh re-runs the server fetch: every review-queue
-  // row plus every tracked row, ~6,300 rows and ~4 MB uncompressed for the
-  // main persona (646 bytes a row, measured on the live table 2026-09-12, the
-  // day the project hit its 5.5 GB egress cap). At the old 5-minute cadence a
-  // tab left visible for eight hours a day moved ~380 MB/day -- ~4.4 GB over
-  // the twelve days it took to spend the whole allowance. The 14.09 MB figure
-  // this comment used to quote predates page.tsx dropping `description` from
-  // the select; the shape of the problem is the same, only smaller.
-  //
-  // Freshness is not what this interval buys. New rows arrive through the
-  // delta poll above within 15 seconds, from every source. What only a full
-  // refresh can do is reconcile: a status changed on another device, a row
-  // Reset back to new, a row older than the delta's lookback. Thirty minutes
-  // is fine for all of those, and the toolbar's Refresh is one click when it
-  // is not. Notifications never touch this path: ntfy pushes at
-  // classification time.
+  // 30 MINUTES re-reads the current view's first page. Freshness is not what
+  // this buys -- new rows arrive through the delta poll within 15 seconds.
+  // What a re-read does is reconcile: a status changed on another device, a
+  // row Reset back to new, a row older than the delta's lookback.
   /* The focus path is rate-limited to the same FULL_POLL_MS as the interval.
-     On a desktop that listener fires when you come back to the tab, which is
-     what it was written for. On a phone it fires on every app switch, every
-     lock and unlock, and every return from the browser's own UI — and each
-     one is another ~4 MB server fetch. A minute of switching between this
-     and an email client was pulling tens of MB over cellular and stalling a
-     mobile CPU that is already holding every row in memory.
-
-     Rate-limiting rather than dropping the listener: coming back to the tab
-     after longer than FULL_POLL_MS still refreshes immediately, and the
-     delta's lookback (MAX_LOOKBACK_MS in app/api/jobs/updates/route.ts) is
-     sized to cover any shorter absence, so between the two nothing found
-     while the tab was hidden waits for the next tick. */
+     On a phone it fires on every app switch, every lock and unlock, and
+     every return from the browser's own UI. Rate-limiting rather than
+     dropping the listener: coming back to the tab after longer than
+     FULL_POLL_MS still refreshes immediately, and the delta's lookback
+     (MAX_LOOKBACK_MS in app/api/jobs/updates/route.ts) is sized to cover any
+     shorter absence. */
   useEffect(() => {
     const tick = () => { if (document.visibilityState === 'visible') refreshNow() }
     const onFocus = () => {
@@ -375,11 +460,14 @@ export function JobList({
     return () => { clearInterval(id); window.removeEventListener('focus', onFocus) }
   }, [refreshNow])
 
-  const counts = useMemo(() => {
-    const c = {} as Record<ViewKey, number>
-    for (const v of VIEWS) c[v] = jobs.filter(j => matchesView(j, v)).length
+  // Sidebar numbers: the server's counts once the first poll has answered,
+  // the held rows' counts until then (a lower bound for a partly loaded view).
+  const localCounts = useMemo(() => {
+    const c = Object.fromEntries(VIEWS.map((v) => [v, 0])) as Record<ViewKey, number>
+    for (const j of jobs) for (const v of viewsOf(j.status, j.tier)) c[v] += 1
     return c
   }, [jobs])
+  const counts = serverCounts ?? localCounts
 
   // A persona whose rows all land on one site (User A and User C are
   // LinkedIn-only scrapers) gets no Site dropdown: every option but one would
@@ -390,6 +478,7 @@ export function JobList({
     const first = linkSite(jobs[0])
     return jobs.some(j => linkSite(j) !== first)
   }, [jobs])
+  const showSource = useMemo(() => jobs.some(j => j.id.startsWith('ats:')), [jobs])
 
   const rows = useMemo(() => {
     // matchesSite parses a URL per row, so it sits after the cheap tests and
@@ -413,6 +502,7 @@ export function JobList({
     setSaveError(null)
     const group = jobsRef.current.find(j => groupMemberIds(j).includes(id))
     const ids = group ? groupMemberIds(group) : [id]
+    const before = { status: group?.status ?? 'new', tier: group?.tier ?? 'APPLY' } as const
 
     // The ref is updated before React paints the disabled controls, closing
     // the tiny double-click window where two writes for one group could race
@@ -467,7 +557,15 @@ export function JobList({
       }
       const confirmed = { ...mutation, phase: 'confirmed' as const }
       ids.forEach((memberId) => statusLedger.current.set(memberId, confirmed))
+      confirmedAt.current.set(mutation.mutationId, Date.now())
       settlePending()
+      // Move the rows between sidebar counts now; the next counted poll will
+      // say the same thing (or, if the server widened the write to siblings
+      // the browser never held, a slightly different thing, which is exactly
+      // the disagreement the reconcile re-read exists for).
+      setServerCounts((c) => (c ? adjustCounts(c, before, status, ids.length) : c))
+      if (expectedCounts.current) expectedCounts.current = adjustCounts(expectedCounts.current, before, status, ids.length)
+      setStatsRows((rows) => (rows ? patchStats(rows, group, ids, status) : rows))
       setToast(TOASTS[status] ?? 'Updated')
       setTimeout(() => setToast(null), 1200)
     } catch (error) {
@@ -505,12 +603,14 @@ export function JobList({
     return () => window.removeEventListener('keydown', h)
   }, [rows, selectedId, patch])
 
+  const page = pagesRef.current[view]
+  const hasMore = !!page?.next
+  const loading = loadingViews.has(view)
+
   return (
     /* This must be a HEIGHT, not a minimum height. With min-h-screen the
        flex column grows to the full table, so [data-scroll-root] never
        overflows and JobTable's windowing silently renders the whole data set.
-       On the live-sized list that means thousands of mounted rows and body
-       scrolling; on iOS it also puts the bottom rows behind browser chrome.
        .h-dvh supplies the 100vh -> 100dvh fallback used by the two drawers. */
     <div className="flex h-dvh overflow-hidden" style={{ background: 'var(--bg)' }}>
       <Sidebar
@@ -532,9 +632,9 @@ export function JobList({
           site={site} onSite={v => patch({ site: v })}
           date={date} onDate={v => patch({ date: v })}
           star={star} onStar={v => patch({ star: v })}
-          onRefresh={() => router.refresh()}
+          onRefresh={refreshNow}
           lastSynced={relativeTime(lastSynced)}
-          showSource={jobs.some(j => j.id.startsWith('ats:'))}
+          showSource={showSource}
           showSite={showSite}
           onMenu={() => setNavOpen(true)}
         />
@@ -546,7 +646,7 @@ export function JobList({
           </div>
         )}
 
-        {TRACKING_VIEWS.includes(view) && <ApplicationStats jobs={jobs} />}
+        {showStats && <ApplicationStats rows={statsRows} />}
 
         <div data-scroll-root className="flex-1 overflow-y-auto" style={{ background: 'var(--bg-surface)' }}>
           <JobTable
@@ -560,6 +660,15 @@ export function JobList({
             dir={dir}
             onSort={c => patch({ sort: c, dir: sort === c && dir === 'desc' ? 'asc' : 'desc' })}
             emptyMessage={EMPTY[view]}
+            loading={loading}
+            hasMore={hasMore}
+            // Only the server's own count is worth printing, and only when the
+            // visible rows are the whole view: with a filter on they are a
+            // subset, and before the first poll the local count is just the
+            // rows held. (Also keeps the server render and hydration identical:
+            // the server never has counts.)
+            total={needsFullView || !serverCounts ? undefined : serverCounts[view]}
+            onNearEnd={() => { void loadPage(view, 'more') }}
           />
         </div>
       </main>

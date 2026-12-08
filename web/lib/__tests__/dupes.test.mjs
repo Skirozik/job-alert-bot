@@ -19,7 +19,7 @@ const compiled = ts.transpileModule(src, {
   },
 }).outputText
 const mod = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
-const { canonicalTargetKey, groupNearDuplicates, mergeGroupedJobs } = mod
+const { canonicalTargetKey, groupNearDuplicates, mergeGroupedJobs, mergeIncoming } = mod
 
 let pass = 0, fail = 0
 const check = (name, condition, detail = '') => {
@@ -322,6 +322,29 @@ check('...and with a trailing specialism (Persona AI)',
 check('but it does not make two different roles one',
   !twoTitles('Cloud Software Engineering Internship',
              'Automated Test Software Engineering Intern'))
+
+console.log('\n-- mergeIncoming regroups only what the batch can touch --')
+{
+  const acme = job({ id: 'linkedin:9', company: 'Acme Robotics', location: 'Austin, TX',
+                     url: 'https://www.linkedin.com/jobs/view/acme-9' })
+  const zeta = job({ id: 'gh:9', company: 'Zeta Labs', location: 'Boston, MA',
+                     apply_url: 'https://jobs.ashbyhq.com/zeta/aaaa1111-2222-3333-4444-555566667777' })
+  const current = groupNearDuplicates([acme, zeta])
+  const twin = job({ id: 'gh:10', company: 'Acme Robotics', location: 'Austin, TX',
+                     apply_url: 'https://acme.wd1.myworkdayjobs.com/en-US/acme/job/Austin-TX/Software-Engineer-Intern_R1' })
+  const merged = mergeIncoming(current, [twin])
+  check('the incoming row joins its twin\'s group',
+    merged.some((g) => g.id === 'linkedin:9' || g.id === 'gh:10')
+    && merged.find((g) => g.duplicates?.length === 1) !== undefined)
+  check('an unrelated group is returned as the same object (not regrouped)',
+    merged.includes(current.find((g) => g.id === 'gh:9')))
+  check('an empty batch returns the same array', mergeIncoming(current, []) === current)
+
+  const applied = { ...acme, status: 'applied' }
+  const stale = mergeIncoming([applied], [{ ...acme, status: 'new' }])
+  check('a stale "new" for a known id does not undo a more advanced status',
+    stale.length === 1 && stale[0].status === 'applied')
+}
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)
