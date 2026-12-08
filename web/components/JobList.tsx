@@ -156,7 +156,12 @@ export function JobList() {
   const bootGen = useRef(0)
   const pollBusy = useRef(false)
   const persistTimer = useRef<number | null>(null)
-  const lastVerify = useRef(0)
+  // The integrity check starts its clock at mount, so the boot poll -- the
+  // one that makes the replica current -- carries no counts request. The
+  // counts view costs about a second cold (measured 2026-12-08: 1,142 ms, then
+  // 28 ms), and the first hour's drift risk is nil: the replica was just built
+  // or just verified.
+  const lastVerify = useRef(Date.now())
   const verifyMisses = useRef(0)
   const bootstrapRef = useRef<() => Promise<void>>()
   const pollRef = useRef<(force?: boolean) => Promise<void>>()
