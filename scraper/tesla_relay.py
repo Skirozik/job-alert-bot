@@ -5,18 +5,29 @@ Tesla's careers site sits behind Akamai, which refuses GitHub's runners outright
 every client fingerprint, and a real headless Chromium, Firefox and WebKit, got
 "Access Denied" from a runner on 2026-11-16. A home connection that presents
 Safari's TLS fingerprint gets the whole list in one 1.6 MB request. So this runs
-on the owner's Mac (launchd, every few minutes), keeps the U.S. internships the
+on a machine at the owner's home (hourly), keeps the U.S. internships the
 database has not seen, reads each one's description, and leaves them in bot_state
 under tesla_relay. ats_watch.py picks them up on its next pass and classifies,
 stores and pushes them like any other board.
+
+It has to be a machine that stays home. It ran on a laptop until that laptop
+travelled on 2026-12-08: from the new network every read was refused, hourly, for
+three days, and nothing said so. Two things changed on 2026-12-11. A refusal now
+backs the relay off (1 h, 2 h, 4 h ... up to a day between tries), so a refused
+address stops asking instead of earning a longer block; and ats_watch.py pushes
+a note once a day while a relay's last good read is more than 12 hours old.
 
 Idempotent on purpose: every run writes the full set of postings still unknown to
 the database, and the watcher's dedup skips anything already stored, so a relay
 that runs twice, or on two machines, cannot push one posting twice.
 
-Setup on a Mac: a venv with requirements.txt plus curl_cffi, SUPABASE_URL and
+Setup: a venv with requirements.txt plus curl_cffi, SUPABASE_URL and
 SUPABASE_SERVICE_KEY in ~/.config/job-bot/relay.env (or the file TESLA_RELAY_ENV
-names), and a user LaunchAgent that runs this file with StartInterval 240.
+names), and a scheduler that runs this file once an hour (a LaunchAgent with
+StartInterval 3600 on a Mac; PM2 with cron_restart on Windows). The backoff state
+is one small file, ~/.local/share/job-bot-relay/tesla_block.json, or the file
+TESLA_RELAY_STATE names: it is per machine on purpose, since a refusal is about
+the address that asked.
     python tesla_relay.py            # one read, prints what it relayed
     python tesla_relay.py --dry-run  # read and print, write nothing
 """
@@ -28,7 +39,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,11 +69,23 @@ MAX_DESCRIPTIONS = 15    # per run; more than this waits for the next run (keeps
 DETAIL_PAUSE_S = 2.0
 
 
+# Hours to wait after the 1st, 2nd, ... refusal in a row before asking again.
+BACKOFF_HOURS = (1, 2, 4, 8, 16, 24)
+BLOCK_FILE = Path(os.environ.get("TESLA_RELAY_STATE")
+                  or Path.home() / ".local" / "share" / "job-bot-relay" / "tesla_block.json")
+
+
+class Refused(RuntimeError):
+    """Tesla answered, and the answer was no (HTTP 403 and the like). A network
+    error is not this: the address was never judged, so it earns no backoff."""
+
+
 def _get(url: str):
-    """One JSON GET with a Safari fingerprint. Raises with the last status on failure."""
+    """One JSON GET with a Safari fingerprint. Raises with the last status on failure:
+    Refused when Tesla answered with a refusal, RuntimeError when nothing answered."""
     from curl_cffi import requests as cffi  # imported here so CI's offline tests never need it
 
-    last = "no attempt"
+    last, answered = "no attempt", False
     for imp in IMPERSONATE:
         try:
             resp = cffi.get(url, impersonate=imp, headers=HEADERS, timeout=30)
@@ -71,8 +94,45 @@ def _get(url: str):
             continue
         if resp.status_code == 200:
             return resp.json()
-        last = f"{imp}: HTTP {resp.status_code}"
-    raise RuntimeError(f"Tesla refused the read ({last})")
+        last, answered = f"{imp}: HTTP {resp.status_code}", True
+    raise (Refused if answered else RuntimeError)(f"Tesla refused the read ({last})")
+
+
+def backoff(refusals: int) -> timedelta:
+    """How long to stay quiet after this many refusals in a row."""
+    if refusals <= 0:
+        return timedelta(0)
+    return timedelta(hours=BACKOFF_HOURS[min(refusals, len(BACKOFF_HOURS)) - 1])
+
+
+def load_block(path: Path = BLOCK_FILE) -> dict:
+    try:
+        block = json.loads(path.read_text(encoding="utf-8"))
+        return block if isinstance(block, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_block(block: dict, path: Path = BLOCK_FILE) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(block), encoding="utf-8")
+
+
+def quiet_until(block: dict) -> datetime | None:
+    """The time before which this machine should not ask Tesla again, if any."""
+    try:
+        return datetime.fromisoformat(block["next_try"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def note_refusal(block: dict, now: datetime) -> dict:
+    """The block state after one more refusal: the count, when the run of them began, and
+    when to ask next. A little early is fine: the scheduler fires on the hour, and a try
+    due at 14:00:05 should not wait for 15:00."""
+    n = int(block.get("refusals") or 0) + 1
+    return {"refusals": n, "since": block.get("since") or now.isoformat(timespec="seconds"),
+            "next_try": (now + backoff(n) - timedelta(minutes=5)).isoformat(timespec="seconds")}
 
 
 def us_locations(state: dict) -> dict[str, str]:
@@ -180,11 +240,33 @@ def run(dry_run: bool = False) -> dict:
     return payload
 
 
+def main(argv: list[str], now: datetime | None = None) -> int:
+    """One scheduled run. 0 when Tesla was read or the relay is sitting out a backoff,
+    1 when the read failed."""
+    now = now or datetime.now(timezone.utc)
+    block = load_block()
+    until = quiet_until(block)
+    if until and now < until and "--force" not in argv:
+        log.info("Tesla refused the last %s read(s) from this address (since %s); not asking again until %s",
+                 block.get("refusals"), block.get("since"), until.isoformat(timespec="minutes"))
+        return 0
+    try:
+        run(dry_run="--dry-run" in argv)
+    except Refused as exc:
+        block = note_refusal(block, now)
+        save_block(block)
+        log.error("%s; refusal %d in a row, next try after %s", exc, block["refusals"], block["next_try"])
+        return 1
+    except Exception as exc:
+        log.error("%s", exc)
+        return 1
+    if block:
+        log.info("Tesla is answering again after %s refusal(s)", block.get("refusals"))
+        save_block({})
+    return 0
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    try:
-        run(dry_run="--dry-run" in sys.argv)
-    except Exception as exc:
-        log.error("%s", exc)
-        sys.exit(1)
+    sys.exit(main(sys.argv[1:]))

@@ -217,5 +217,137 @@ for k, v in _orig.items():
 (w.career_sitemaps.collect_listings, w.career_sitemaps.collect_apple_students, w.apple_watch.seen_reqs,
  w.apple_watch.shadow_check, w.google_watch.check, w.google_watch.shadow_check) = _orig_mods
 
+print("\n-- a refusal backs the relay off (it was refused hourly for three days in December) --")
+import tempfile
+
+hours = [t.backoff(n).total_seconds() / 3600 for n in range(0, 9)]
+check("the wait doubles from an hour and tops out at a day", hours == [0, 1, 2, 4, 8, 16, 24, 24, 24], str(hours))
+
+t0 = datetime(2026, 12, 9, 5, 21, tzinfo=timezone.utc)
+b1 = t.note_refusal({}, t0)
+check("the first refusal starts the count and remembers when", b1["refusals"] == 1 and b1["since"].startswith("2026-12-09T05:21"), str(b1))
+check("...and the next try is about an hour out, a little early so the hourly schedule still catches it",
+      t.quiet_until(b1) == t0 + timedelta(minutes=55), str(b1))
+b2 = t.note_refusal(b1, t0 + timedelta(hours=1))
+check("a second refusal waits two hours, and keeps the original start", b2["refusals"] == 2 and b2["since"] == b1["since"]
+      and t.quiet_until(b2) == t0 + timedelta(hours=3) - timedelta(minutes=5), str(b2))
+check("an empty or broken state means no wait", t.quiet_until({}) is None and t.quiet_until({"next_try": "junk"}) is None)
+
+state_file = Path(tempfile.mkdtemp()) / "nested" / "tesla_block.json"
+_saved = (t.BLOCK_FILE, t.run, t.load_block, t.save_block)
+t.BLOCK_FILE = state_file
+t.load_block = lambda path=None: _saved[2](state_file)
+t.save_block = lambda block, path=None: _saved[3](block, state_file)
+calls = []
+
+
+def refused(dry_run=False):
+    calls.append("asked")
+    raise t.Refused("Tesla refused the read (safari_ios: HTTP 403)")
+
+
+def no_network(dry_run=False):
+    calls.append("asked")
+    raise RuntimeError("Tesla refused the read (safari_ios: DNSError: could not resolve host)")
+
+
+t.run = refused
+check("a refused run fails", t.main([], t0) == 1 and calls == ["asked"])
+check("...and writes the block where the next run will find it (folders made as needed)",
+      t.load_block().get("refusals") == 1, str(t.load_block()))
+calls.clear()
+check("the next scheduled run inside the wait exits clean", t.main([], t0 + timedelta(minutes=30)) == 0)
+check("...without asking Tesla at all", calls == [], str(calls))
+check("once the wait is over it asks again, and a second refusal doubles the wait",
+      t.main([], t0 + timedelta(minutes=56)) == 1 and calls == ["asked"] and t.load_block().get("refusals") == 2,
+      str(t.load_block()))
+calls.clear()
+check("--force asks even inside the wait", t.main(["--force"], t0 + timedelta(minutes=57)) == 1 and calls == ["asked"])
+before = t.load_block()
+t.run = no_network
+calls.clear()
+far = t0 + timedelta(days=2)
+check("a network error is a failure", t.main([], far) == 1 and calls == ["asked"])
+check("...but not a refusal: the count does not move", t.load_block() == before, str(t.load_block()))
+t.run = lambda dry_run=False: calls.append("read") or {}
+check("a good read clears the block", t.main([], far) == 0 and t.load_block() == {}, str(t.load_block()))
+t.BLOCK_FILE, t.run, t.load_block, t.save_block = _saved
+
+
+class _Resp:
+    def __init__(self, status):
+        self.status_code = status
+
+    def json(self):
+        return {"ok": True}
+
+
+class _Cffi:
+    def __init__(self, answers):
+        self.answers = list(answers)
+
+    def get(self, url, impersonate=None, headers=None, timeout=None):
+        a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return _Resp(a)
+
+
+import types
+
+fake_mod = types.ModuleType("curl_cffi")
+sys.modules["curl_cffi"] = fake_mod
+import importlib
+
+t2 = importlib.reload(t)
+for answers, want, label in (([403, 403], t2.Refused, "HTTP 403 on every fingerprint is a refusal"),
+                             ([OSError("dns"), OSError("dns")], RuntimeError, "no answer at all is a plain error"),
+                             ([OSError("dns"), 403], t2.Refused, "one real refusal among errors still counts")):
+    fake_mod.requests = _Cffi(answers)
+    try:
+        t2._get("https://www.tesla.com/x")
+        got = None
+    except Exception as exc:
+        got = type(exc)
+    check(label, got is want, str(got))
+fake_mod.requests = _Cffi([403, 200])
+check("a second fingerprint that works is a read", t2._get("https://www.tesla.com/x") == {"ok": True})
+del sys.modules["curl_cffi"]
+
+print("\n-- the watcher says so when a relay has been down half a day --")
+notes, states = [], {}
+_w = (w.read_state, w.set_state, w.push_note)
+w.read_state = lambda key: states.get(key)
+w.set_state = lambda key, value: states.__setitem__(key, value)
+w.push_note = lambda title, message: (notes.append((title, message)), True)[1]
+now = datetime(2026, 12, 11, 20, 0, tzinfo=timezone.utc)
+states[w.TESLA_RELAY_KEY] = json.dumps({"at": (now - timedelta(hours=3)).isoformat(), "listed": 3, "jobs": [good]})
+w._tesla_relay_rows(now)
+check("three hours quiet is not 'down' (a laptop naps)", notes == [], str(notes))
+states[w.TESLA_RELAY_KEY] = json.dumps({"at": (now - timedelta(hours=66)).isoformat(), "listed": 3, "jobs": [good]})
+rows = w._tesla_relay_rows(now)
+check("66 hours quiet sends one note, naming the relay and how long",
+      len(notes) == 1 and "Tesla relay is down" in notes[0][0] and "66 hours" in notes[0][1], str(notes))
+check("...and still hands over what it has", len(rows) == 1)
+w._tesla_relay_rows(now + timedelta(minutes=5))
+w._tesla_relay_rows(now + timedelta(hours=3))
+check("no second note the same day", len(notes) == 1, str(notes))
+w._tesla_relay_rows(now + timedelta(hours=5))   # past midnight UTC
+check("one more the next day while it stays down", len(notes) == 2, str(notes))
+w.push_note = lambda title, message: False
+states.pop(f"{w.TESLA_RELAY_KEY}_down_alert")
+w._tesla_relay_rows(now)
+check("a note ntfy did not take is not marked sent, so the next pass tries again",
+      f"{w.TESLA_RELAY_KEY}_down_alert" not in states, str(states.keys()))
+
+
+def boom(title, message):
+    raise RuntimeError("ntfy is down")
+
+
+w.push_note = boom
+check("a failing note never costs the pass", len(w._tesla_relay_rows(now)) == 1)
+w.read_state, w.set_state, w.push_note = _w
+
 print(f"\n{_ran - _fails} passed, {_fails} failed")
 sys.exit(1 if _fails else 0)

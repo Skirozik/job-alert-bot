@@ -45,6 +45,7 @@ from db import (QuotaExceeded, StateUnavailable, find_unknown_candidates, job_no
                 make_norm_key, start_run, finish_run, insert_job, insert_jobs, read_state, set_state)
 from main import (process_job, _freshest_first, _is_senior_role, _is_new_grad_role,
                   _is_non_internship_title)
+from notifier import push_note
 from target_key import definitive_target_key
 
 logging.basicConfig(
@@ -67,16 +68,19 @@ _FULL_SWEEP_DAY_KEY = "ats_full_sweep_day"
 _UNSORTED_KEY = "ats_workday_unsorted"
 
 
-# Relays: sources GitHub's runners cannot read, read from the owner's Mac instead.
-# Tesla's careers site refuses the runners outright (Akamai), and every Workday
-# board has answered them HTTP 429 since 2026-11-16. tesla_relay.py and
-# workday_relay.py run on the Mac every few minutes and leave the postings the
-# database has not seen in bot_state. Read every pass: each value is a few rows,
+# Relays: sources GitHub's runners cannot read, read from the owner's home connection
+# instead. Tesla's careers site refuses the runners outright (Akamai), and every Workday
+# board has answered them HTTP 429 since 2026-11-16. tesla_relay.py and workday_relay.py
+# run on a machine at home (it has to be one that stays there) and leave the postings
+# the database has not seen in bot_state. Read every pass: each value is a few rows,
 # and empty most of the time.
 TESLA_RELAY_KEY = "tesla_relay"
 WORKDAY_RELAY_KEY = "workday_relay"
 RELAY_STALE_MINUTES = 30
 TESLA_RELAY_STALE_MINUTES = RELAY_STALE_MINUTES
+# A relay this long past its last good read is down, not napping. Tesla's was refused
+# for three days from 2026-12-08 and the only trace was a warning in a log nobody reads.
+RELAY_DOWN_HOURS = 12
 
 
 def _relay_rows(key: str, label: str, now: datetime, accept) -> tuple[list[dict], float | None]:
@@ -94,9 +98,26 @@ def _relay_rows(key: str, label: str, now: datetime, accept) -> tuple[list[dict]
     log.info("%s relay: %s listed, %s not yet stored, %d handed over, read %.0f min ago",
              label, payload.get("listed"), payload.get("unseen", "?"), len(rows), age_min)
     if age_min > RELAY_STALE_MINUTES:
-        log.warning("%s relay is %.0f minutes old: the Mac that reads %s is asleep, off, "
+        log.warning("%s relay is %.0f minutes old: the machine that reads %s is asleep, off, "
                     "or being refused", label, age_min, label)
+    if age_min > RELAY_DOWN_HOURS * 60:
+        _note_relay_down(key, label, age_min, now)
     return rows, age_min
+
+
+def _note_relay_down(key: str, label: str, age_min: float, now: datetime) -> None:
+    """One push a day per relay while it is down. Never costs the pass."""
+    try:
+        alert_key, today = f"{key}_down_alert", now.date().isoformat()
+        if read_state(alert_key) == today:
+            return
+        if push_note(f"Job bot: the {label} relay is down",
+                     f"Its last good read of {label} was {age_min / 60:.0f} hours ago, so new {label} "
+                     "postings are not reaching the watcher. The machine that runs it is asleep, off, "
+                     "away from home, or being refused."):
+            set_state(alert_key, today)
+    except Exception as exc:
+        log.error("Could not send the %s relay-down note: %s", label, exc)
 
 
 def _tesla_relay_rows(now: datetime) -> list[dict]:

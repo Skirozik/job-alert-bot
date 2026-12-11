@@ -179,6 +179,31 @@ def _push_top(emoji: str, company: str, title: str, body: str, url: str, drill: 
         return None
 
 
+def push_note(title: str, message: str) -> bool:
+    """A plain note about the pipeline itself, at ntfy's default priority: louder than an
+    unstarred job (low), quieter than the canary (urgent). Used for a relay that has gone
+    dark, which loses one source, not the whole scraper. True only when ntfy took it."""
+    if not NTFY_TOPIC:
+        return False
+    try:
+        resp = requests.post(
+            f"{NTFY_BASE}/{NTFY_TOPIC}",
+            data=message.encode("utf-8"),
+            headers={
+                "Title": title.encode("ascii", "replace").decode("ascii"),
+                "Priority": "default",
+                "Tags": "warning",
+            },
+            timeout=10,
+        )
+        resp.raise_for_status()
+        log.warning("Note sent: %s | %s", title, message)
+        return True
+    except Exception as exc:
+        log.error("Note push failed: %s", exc)
+        return False
+
+
 def push_canary(message: str) -> bool:
     """Send a canary/warning alert — used when the scraper looks broken.
     True only when ntfy took it: apple_watch marks an alarm sent only then, so
