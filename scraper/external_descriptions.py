@@ -66,6 +66,8 @@ def fetch_external_posting(apply_url: str) -> tuple[Optional[str], Optional[str]
             return _fetch_workday(apply_url), None
         if "icims.com" in domain:
             return _fetch_icims(apply_url), None
+        if "smartrecruiters.com" in domain:
+            return _fetch_smartrecruiters(apply_url), None
         return _fetch_generic(apply_url)
     except Exception as exc:
         log.debug("External description fetch failed for %s: %s", apply_url, exc)
@@ -158,6 +160,40 @@ def _fetch_workday(apply_url: str) -> Optional[str]:
         if desc_html:
             return _html_to_text(desc_html) or None
     return None
+
+
+_SR_API_PATH = re.compile(r"/v1/companies/([^/]+)/postings/(\d+)")
+_SR_PAGE_PATH = re.compile(r"^/([^/]+)/(\d{6,})(?:[-/]|$)")
+# The ad's own order puts the company blurb first; the sections that decide a
+# fit come first here so MAX_LEN can only ever cut the blurb.
+_SR_SECTIONS = ("jobDescription", "qualifications", "additionalInformation", "companyDescription")
+
+
+def _fetch_smartrecruiters(apply_url: str) -> Optional[str]:
+    # Either link form names the posting:
+    #   https://api.smartrecruiters.com/v1/companies/{company}/postings/{id}   (the board list's own "ref")
+    #   https://jobs.smartrecruiters.com/{Company}/{id}[-slug]                  (the public page)
+    # The posting API returns the ad as four sections of HTML. Until 2026-12-11
+    # nothing read it, so every SmartRecruiters posting (LinkedIn, ServiceNow,
+    # Western Digital, Bosch...) was classified on its title and capped at
+    # APPLY_CAVEAT: LinkedIn's Detection & Response internship never got a star.
+    parsed = urlparse(apply_url)
+    m = _SR_API_PATH.search(parsed.path) if parsed.netloc.lower().startswith("api.") \
+        else _SR_PAGE_PATH.match(parsed.path)
+    if not m:
+        return None
+    resp = requests.get(f"https://api.smartrecruiters.com/v1/companies/{m.group(1)}/postings/{m.group(2)}",
+                        headers=HEADERS, timeout=15)
+    if not resp.ok:
+        return None
+    sections = (resp.json().get("jobAd") or {}).get("sections") or {}
+    parts = []
+    for key in _SR_SECTIONS:
+        sec = sections.get(key) or {}
+        text = _html_to_text(sec.get("text") or "")
+        if text:
+            parts.append(f"{sec.get('title') or key}: {text}")
+    return "\n\n".join(parts)[:MAX_LEN] or None
 
 
 def _fetch_icims(apply_url: str) -> Optional[str]:

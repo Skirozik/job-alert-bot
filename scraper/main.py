@@ -25,6 +25,7 @@ import time
 import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 # Load .env from repo root for local development
 from dotenv import load_dotenv
@@ -282,6 +283,18 @@ MAX_PAGES_PER_SEARCH = 10  # 100 results max per search term/location pair
 # there's ample headroom before this risks the timeout.
 
 
+# Hosts that answer GitHub's runners with a refusal whatever is asked: a read
+# there costs a request and returns nothing. Tesla's postings arrive through
+# the home relay with their descriptions already read.
+_NO_RUNNER_READ = ("tesla.com",)
+
+
+def _board_posting_readable(job: dict) -> bool:
+    """Is a one-off read of this board posting's own page worth a request?"""
+    host = urlparse(job.get("apply_url") or job.get("url") or "").netloc.lower()
+    return bool(host) and not any(host == h or host.endswith("." + h) for h in _NO_RUNNER_READ)
+
+
 def process_job(job: dict) -> bool:
     """Fetch description, classify, store, and notify for a single job that
     has already passed the title pre-filter (or is gh:-sourced, which skips
@@ -351,13 +364,23 @@ def process_job(job: dict) -> bool:
     # Fetch description + logo + apply info. LinkedIn jobs get a full
     # detail-page fetch; GitHub-sourced jobs already carry their own
     # apply_url/location and get a description from the ATS API; ATS-watch
-    # jobs (ats_watch.py) already carry a full description from the listing
-    # call itself, so there's nothing left to fetch for them.
+    # jobs (ats_watch.py) mostly carry a full description from the listing
+    # call itself. The boards whose list has none (SmartRecruiters, Workday
+    # when the runner reads it, Eightfold) get one read of the posting here:
+    # without it the title-only override capped all of them at APPLY_CAVEAT,
+    # 39 postings in the ten days to 2026-12-11, so none could be starred.
     if job["id"].startswith("ats:"):
         if job.get("description"):
             log.info("  ATS source — description already provided: %d chars", len(job["description"]))
+        elif _board_posting_readable(job):
+            desc, _ = fetch_external_posting(job.get("apply_url") or job.get("url") or "")
+            if desc:
+                job["description"] = desc
+                log.info("  ATS source — read the posting for its description: %d chars", len(desc))
+            else:
+                log.info("  ATS source — no description in listing, and the posting's own page gave none")
         else:
-            log.info("  ATS source — no description in listing (platform doesn't include one)")
+            log.info("  ATS source — no description in listing (this site refuses the runner)")
     elif not job["id"].startswith("gh:"):
         desc, logo_url, apply_url, is_easy_apply, salary_li = fetch_description(job["id"])
         if desc:

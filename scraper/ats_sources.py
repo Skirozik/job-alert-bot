@@ -11,9 +11,9 @@ Greenhouse, Lever, and Ashby all return a full job description in the same
 listing call, so those three populate `description` immediately — no
 follow-up detail fetch needed (cheaper than the LinkedIn or GitHub-tracker
 paths, which both need a second request per job). SmartRecruiters' and
-Workday's listing endpoints do not include a description; those jobs get
-classified on title/company/location only, same as any other job the
-description fetch failed for elsewhere in the pipeline.
+Workday's listing endpoints do not include a description; main.process_job
+reads one per NEW posting through external_descriptions before classifying,
+and only a posting whose read fails is classified on title/company/location.
 
 Workday is the odd one out mechanically: its list is a POST to a per-tenant
 CXS endpoint and is paginated 20 at a time, so it needs several requests per
@@ -173,10 +173,23 @@ def fetch_ashby_listings(company: str, token: str) -> list[dict]:
         return []
 
 
+def smartrecruiters_page_url(identifier: str, posting_id) -> str | None:
+    """The public page for a posting. No title slug on purpose: target_key reads the
+    id as the last path segment, so a slug after it would lose the smartrecruiters: key."""
+    if not identifier or not posting_id or not str(posting_id).isdigit():
+        return None
+    return f"https://jobs.smartrecruiters.com/{identifier}/{posting_id}"
+
+
 def fetch_smartrecruiters_listings(company: str, token: str) -> list[dict]:
     # SmartRecruiters' listing endpoint doesn't include a description —
-    # jobs come back with description=None and get classified on
-    # title/company/location, same as any job whose detail fetch failed.
+    # jobs come back with description=None, and process_job reads the ad for
+    # each new one (external_descriptions._fetch_smartrecruiters).
+    #
+    # The id is still made from the list's "ref" (the API link), so every row
+    # stored before 2026-12-11 keeps deduplicating. The link a person or the
+    # apply agent opens is the public page: the ref itself is raw JSON, which
+    # is what the push and the dashboard pointed at until then.
     try:
         resp = requests.get(
             f"https://api.smartrecruiters.com/v1/companies/{token}/postings",
@@ -195,6 +208,9 @@ def fetch_smartrecruiters_listings(company: str, token: str) -> list[dict]:
                 company, p.get("name", ""), location, ref, None, p.get("releasedDate"),
             )
             if job:
+                page = smartrecruiters_page_url((p.get("company") or {}).get("identifier") or token, p.get("id"))
+                if page:
+                    job["url"] = job["apply_url"] = page
                 result.append(job)
         return result
     except Exception as exc:
