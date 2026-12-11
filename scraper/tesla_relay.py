@@ -18,6 +18,14 @@ address stops asking instead of earning a longer block; and ats_watch.py pushes
 a note when a relay's last good read is more than 12 hours old, then a reminder
 a week while it stays down.
 
+The same day Tesla began refusing this file's own request from the home address
+too (HTTP 403 on a machine's first try), while Chrome on that machine still
+loaded the careers page. So the relay can read through that Chrome instead: set
+TESLA_RELAY_CHROME to the Chrome program and it opens the public internship
+search in a window of its own for the length of the run and asks from there
+(tesla_browser.py has the how and the limits). Unset, it makes its own request
+as before. A refusal backs the relay off either way.
+
 Idempotent on purpose: every run writes the full set of postings still unknown to
 the database, and the watcher's dedup skips anything already stored, so a relay
 that runs twice, or on two machines, cannot push one posting twice.
@@ -28,7 +36,9 @@ names), and a scheduler that runs this file once an hour (a LaunchAgent with
 StartInterval 3600 on a Mac; PM2 with cron_restart on Windows). The backoff state
 is one small file, ~/.local/share/job-bot-relay/tesla_block.json, or the file
 TESLA_RELAY_STATE names: it is per machine on purpose, since a refusal is about
-the address that asked.
+the address that asked. To read through Chrome, also set TESLA_RELAY_CHROME (the
+path to chrome.exe, or to "Google Chrome" inside the app on a Mac); its profile
+directory sits beside the backoff file unless TESLA_RELAY_PROFILE names another.
     python tesla_relay.py            # one read, prints what it relayed
     python tesla_relay.py --dry-run  # read and print, write nothing
 """
@@ -40,6 +50,7 @@ import os
 import re
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -54,6 +65,7 @@ from ats_sources import MAX_LEN, _make_job  # same 'ats:' + sha1(url) id as ever
 from db import find_unknown_candidates, job_norm_key, set_state
 from main import (_is_new_grad_role, _is_non_internship_title, _is_pure_coop_title,
                   _is_senior_role)
+from tesla_browser import Refused  # noqa: F401  (tests and callers reach it as tesla_relay.Refused)
 
 log = logging.getLogger("tesla_relay")
 
@@ -74,16 +86,36 @@ DETAIL_PAUSE_S = 2.0
 BACKOFF_HOURS = (1, 2, 4, 8, 16, 24)
 BLOCK_FILE = Path(os.environ.get("TESLA_RELAY_STATE")
                   or Path.home() / ".local" / "share" / "job-bot-relay" / "tesla_block.json")
+# A Chrome to read through (see tesla_browser.py). Unset: the relay's own request.
+CHROME = os.environ.get("TESLA_RELAY_CHROME") or None
+PROFILE = Path(os.environ.get("TESLA_RELAY_PROFILE") or BLOCK_FILE.parent / "tesla_chrome_profile")
+_chrome = None  # the open Chrome, for the length of a run that reads through one
 
 
-class Refused(RuntimeError):
-    """Tesla answered, and the answer was no (HTTP 403 and the like). A network
-    error is not this: the address was never judged, so it earns no backoff."""
+@contextmanager
+def reading():
+    """Hold Chrome open on Tesla's page for one run when the relay is set to read
+    through it, so the list and every description come from the one page load."""
+    global _chrome
+    if not CHROME:
+        yield
+        return
+    from tesla_browser import Chrome
+
+    with Chrome(CHROME, PROFILE) as chrome:
+        _chrome = chrome
+        try:
+            yield
+        finally:
+            _chrome = None
 
 
 def _get(url: str):
-    """One JSON GET with a Safari fingerprint. Raises with the last status on failure:
-    Refused when Tesla answered with a refusal, RuntimeError when nothing answered."""
+    """One JSON GET: through the run's Chrome when there is one, else with a Safari
+    fingerprint. Raises with the last status on failure: Refused when Tesla answered
+    with a refusal, RuntimeError when nothing answered."""
+    if _chrome is not None:
+        return _chrome.get(url)
     from curl_cffi import requests as cffi  # imported here so CI's offline tests never need it
 
     last, answered = "no attempt", False
@@ -223,8 +255,9 @@ def collect(state: dict) -> tuple[list[dict], int, int]:
 
 
 def run(dry_run: bool = False) -> dict:
-    state = _get(STATE_URL)
-    jobs, listed, unseen = collect(state)
+    with reading():
+        state = _get(STATE_URL)
+        jobs, listed, unseen = collect(state)
     payload = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "listed": listed, "unseen": unseen, "jobs": jobs}
     if listed == 0:
@@ -233,8 +266,9 @@ def run(dry_run: bool = False) -> dict:
         raise RuntimeError(f"Tesla's list had no U.S. internships ({len(state.get('listings') or [])} listings)")
     if not dry_run:
         set_state(RELAY_KEY, json.dumps(payload))
-    log.info("Tesla: %d U.S. internships listed, %d not yet in the database, %d relayed this run%s",
-             listed, unseen, len(jobs), " (dry run, nothing written)" if dry_run else "")
+    log.info("Tesla%s: %d U.S. internships listed, %d not yet in the database, %d relayed this run%s",
+             " (through Chrome)" if CHROME else "", listed, unseen, len(jobs),
+             " (dry run, nothing written)" if dry_run else "")
     for job in jobs:
         log.info("  %s | %s | %s", job["title"], job["location"],
                  "with description" if job.get("description") else "title only")
