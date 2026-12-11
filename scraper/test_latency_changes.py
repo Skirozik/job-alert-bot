@@ -119,12 +119,13 @@ check("LinkedIn page is processed inside the pagination loop",
 
 print("\n-- scan_linkedin(): a page-zero match processes before the next query --")
 _orig_stream = {k: getattr(main, k) for k in (
-    "SEARCH_TERMS", "LOCATIONS", "fetch_listings", "find_known_candidates",
+    "SEARCH_TERMS", "LOCATIONS", "COMPANY_SEARCHES", "fetch_listings", "find_known_candidates",
     "_process_linkedin_candidate", "time",
 )}
 _events = []
 main.SEARCH_TERMS = ["first", "second"]
 main.LOCATIONS = ["United States"]
+main.COMPANY_SEARCHES = []
 
 
 def _stream_fetch(term, location, lookback, start=0):

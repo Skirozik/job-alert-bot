@@ -39,7 +39,8 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from config import SEARCH_TERMS, LOCATIONS, LOOKBACK_SECONDS, DEEP_SWEEP_INTERVAL_SECONDS
+from config import (SEARCH_TERMS, LOCATIONS, COMPANY_SEARCHES, LOOKBACK_SECONDS,
+                    DEEP_SWEEP_INTERVAL_SECONDS)
 from linkedin import fetch_listings, fetch_description
 from github_sources import fetch_github_listings
 from external_descriptions import fetch_external_posting
@@ -537,80 +538,91 @@ def scan_linkedin(max_pages_per_search: int = MAX_PAGES_PER_SEARCH,
     rate_limited_count = 0
     notified = 0
 
-    for term in SEARCH_TERMS:
-        for location in LOCATIONS:
+    # Every keyword in every location, then the searches scoped to one company
+    # (config.COMPANY_SEARCHES). A company search is the same loop with one more
+    # parameter, so paging, dedup and pacing are identical.
+    searches: list[tuple[str, str, dict | None]] = [
+        (term, location, None) for term in SEARCH_TERMS for location in LOCATIONS]
+    searches += [(c.get("keywords", ""), c.get("location", "United States"), c) for c in COMPANY_SEARCHES]
+
+    for term, location, company in searches:
+        scope = {"company_id": company["company_id"]} if company else {}
+        label = f"company:{company['company']}" if company else term
+        if company:
+            log.info("Searching: %s's postings ('%s') in %s", company["company"], term, location)
+        else:
             log.info("Searching: '%s' in %s", term, location)
 
-            for page in range(max_pages_per_search):
-                start = page * 10
-                jobs, err = fetch_listings(term, location, LOOKBACK_SECONDS, start=start)
+        for page in range(max_pages_per_search):
+            start = page * 10
+            jobs, err = fetch_listings(term, location, LOOKBACK_SECONDS, start=start, **scope)
 
-                if err == "rate_limited":
-                    rate_limited_count += 1
-                    log.warning("  p%d: rate limited — stopping pagination", page)
+            if err == "rate_limited":
+                rate_limited_count += 1
+                log.warning("  p%d: rate limited — stopping pagination", page)
+                break
+            if err:
+                log.error("  p%d: error — %s", page, err)
+                break
+            if not jobs:
+                # The guest endpoint intermittently returns an empty page
+                # for an identical request that succeeds seconds later.
+                time.sleep(random.uniform(1.5, 2.5))
+                jobs, err = fetch_listings(term, location, LOOKBACK_SECONDS, start=start, **scope)
+                if err or not jobs:
+                    log.info("  p%d: 0 listings on retry too — done", page)
                     break
-                if err:
-                    log.error("  p%d: error — %s", page, err)
-                    break
-                if not jobs:
-                    # The guest endpoint intermittently returns an empty page
-                    # for an identical request that succeeds seconds later.
-                    time.sleep(random.uniform(1.5, 2.5))
-                    jobs, err = fetch_listings(term, location, LOOKBACK_SECONDS, start=start)
-                    if err or not jobs:
-                        log.info("  p%d: 0 listings on retry too — done", page)
-                        break
-                    log.info("  p%d: 0 listings on first try, %d on retry — continuing",
-                             page, len(jobs))
+                log.info("  p%d: 0 listings on first try, %d on retry — continuing",
+                         page, len(jobs))
 
-                total_raw += len(jobs)
-                for job in jobs:
-                    job["norm_key"] = job_norm_key(job)
-                db_ids, db_norm_keys = find_known_candidates(jobs)
+            total_raw += len(jobs)
+            for job in jobs:
+                job["norm_key"] = job_norm_key(job)
+            db_ids, db_norm_keys = find_known_candidates(jobs)
 
-                all_db_duplicate = True
-                page_new: list[dict] = []
-                for job in jobs:
-                    nk = job["norm_key"]
-                    is_db_dup = job["id"] in db_ids or nk in db_norm_keys
-                    if not is_db_dup:
-                        all_db_duplicate = False
+            all_db_duplicate = True
+            page_new: list[dict] = []
+            for job in jobs:
+                nk = job["norm_key"]
+                is_db_dup = job["id"] in db_ids or nk in db_norm_keys
+                if not is_db_dup:
+                    all_db_duplicate = False
 
-                    if job["id"] in seen_ids or nk in seen_norm_keys:
-                        continue
-                    seen_ids.add(job["id"])
-                    seen_norm_keys.add(nk)
+                if job["id"] in seen_ids or nk in seen_norm_keys:
+                    continue
+                seen_ids.add(job["id"])
+                seen_norm_keys.add(nk)
 
-                    if not is_db_dup:
-                        job["search_term"] = term
-                        page_new.append(job)
+                if not is_db_dup:
+                    job["search_term"] = label
+                    page_new.append(job)
 
-                log.info("  p%d (start=%d): %d listings, %d new",
-                         page, start, len(jobs), len(page_new))
+            log.info("  p%d (start=%d): %d listings, %d new",
+                     page, start, len(jobs), len(page_new))
 
-                # This is the latency-critical change: do not make a page-zero
-                # internship wait behind the other thirteen searches.
-                for job in _freshest_first(page_new):
-                    new_jobs += 1
-                    log.info("Processing: '%s' @ %s [%s]",
-                             job["title"], job["company"], job["id"])
-                    if _process_linkedin_candidate(job):
-                        notified += 1
+            # This is the latency-critical change: do not make a page-zero
+            # internship wait behind the other thirteen searches.
+            for job in _freshest_first(page_new):
+                new_jobs += 1
+                log.info("Processing: '%s' @ %s [%s]",
+                         job["title"], job["company"], job["id"])
+                if _process_linkedin_candidate(job):
+                    notified += 1
 
-                if all_db_duplicate and stop_on_all_duplicates:
-                    log.info("  All duplicates in DB — stopping pagination")
-                    break
-                if len(jobs) < 10:
-                    break
+            if all_db_duplicate and stop_on_all_duplicates:
+                log.info("  All duplicates in DB — stopping pagination")
+                break
+            if len(jobs) < 10:
+                break
 
-                time.sleep(random.uniform(2.0, 3.5))
-
-            # Keep search requests paced even when page processing was a cheap
-            # title rejection rather than a description/classifier call.
             time.sleep(random.uniform(2.0, 3.5))
 
+        # Keep search requests paced even when page processing was a cheap
+        # title rejection rather than a description/classifier call.
+        time.sleep(random.uniform(2.0, 3.5))
+
     log.info("Total raw: %d | New: %d | Rate limited: %d/%d searches",
-             total_raw, new_jobs, rate_limited_count, len(SEARCH_TERMS) * len(LOCATIONS))
+             total_raw, new_jobs, rate_limited_count, len(searches))
     return total_raw, new_jobs, rate_limited_count, notified
 
 

@@ -105,13 +105,16 @@ def _wait_for_detail_slot() -> None:
 
 
 def fetch_listings(
-    keyword: str, location: str, lookback_seconds: int = 7200, start: int = 0
+    keyword: str, location: str, lookback_seconds: int = 7200, start: int = 0,
+    company_id: Optional[str] = None,
 ) -> tuple[list[dict], Optional[str]]:
     """Fetch one page of job listings from LinkedIn guest search API.
 
     Returns (jobs_list, error_string_or_None).
     error = "rate_limited" means back off (after retrying); other strings are
     network/parse errors.
+
+    company_id limits the search to one company's postings (config.COMPANY_SEARCHES).
     """
     params = {
         "keywords": keyword,
@@ -120,6 +123,8 @@ def fetch_listings(
         "f_TPR": f"r{lookback_seconds}",
         "start": str(start),
     }
+    if company_id:
+        params["f_C"] = str(company_id)
     for attempt in range(MAX_RETRIES + 1):
         try:
             resp = requests.get(SEARCH_URL, params=params, headers=HEADERS, timeout=15)

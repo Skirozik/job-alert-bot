@@ -15,7 +15,8 @@ travelled on 2026-12-08: from the new network every read was refused, hourly, fo
 three days, and nothing said so. Two things changed on 2026-12-11. A refusal now
 backs the relay off (1 h, 2 h, 4 h ... up to a day between tries), so a refused
 address stops asking instead of earning a longer block; and ats_watch.py pushes
-a note once a day while a relay's last good read is more than 12 hours old.
+a note when a relay's last good read is more than 12 hours old, then a reminder
+a week while it stays down.
 
 Idempotent on purpose: every run writes the full set of postings still unknown to
 the database, and the watcher's dedup skips anything already stored, so a relay

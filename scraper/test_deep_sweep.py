@@ -45,7 +45,8 @@ PAGE2 = [listing(i) for i in range(20, 24)]
 STORED = {j["id"] for j in PAGE0 + PAGE1 + PAGE2} - {TWITCH["id"]}
 
 saved = {k: getattr(main, k) for k in (
-    "fetch_listings", "find_known_candidates", "_process_linkedin_candidate", "SEARCH_TERMS", "LOCATIONS")}
+    "fetch_listings", "find_known_candidates", "_process_linkedin_candidate", "SEARCH_TERMS", "LOCATIONS",
+    "COMPANY_SEARCHES")}
 saved_sleep = main.time.sleep
 
 
@@ -60,6 +61,7 @@ def scan(stop_on_all_duplicates):
     main.find_known_candidates = lambda jobs: ({j["id"] for j in jobs if j["id"] in STORED}, set())
     main._process_linkedin_candidate = lambda job: (processed.append(job["id"]), False)[1]
     main.SEARCH_TERMS, main.LOCATIONS = ["software engineer intern"], ["United States"]
+    main.COMPANY_SEARCHES = []
     main.time.sleep = lambda s: None
     try:
         main.scan_linkedin(stop_on_all_duplicates=stop_on_all_duplicates)

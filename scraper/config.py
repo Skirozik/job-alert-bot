@@ -32,6 +32,17 @@ SEARCH_TERMS = [
 
 LOCATIONS = ["United States", "Atlanta, GA"]
 
+# Searches scoped to one company's LinkedIn page (f_C is LinkedIn's id for the company),
+# run after the keyword searches above. For a company whose own careers site cannot be
+# read: Tesla's refuses every scripted read (tesla_relay.py was refused from two home
+# connections in December 2026), and a keyword search only surfaces a Tesla internship
+# when its title happens to match the keyword. LinkedIn runs hours behind the company's
+# own site and may not carry every posting, so this is the second source, not a
+# replacement for the relay.
+COMPANY_SEARCHES = [
+    {"company": "Tesla", "company_id": "15564", "keywords": "internship", "location": "United States"},
+]
+
 # Sized against real outages, not the nominal cron interval.
 #
 # Was 7200 (2h), chosen when the cron was assumed to fire every 20 min — a

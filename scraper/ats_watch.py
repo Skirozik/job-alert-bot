@@ -81,6 +81,7 @@ TESLA_RELAY_STALE_MINUTES = RELAY_STALE_MINUTES
 # A relay this long past its last good read is down, not napping. Tesla's was refused
 # for three days from 2026-12-08 and the only trace was a warning in a log nobody reads.
 RELAY_DOWN_HOURS = 12
+RELAY_DOWN_REPEAT_DAYS = 7   # then a reminder this often for as long as it stays down
 
 
 def _relay_rows(key: str, label: str, now: datetime, accept) -> tuple[list[dict], float | None]:
@@ -106,11 +107,16 @@ def _relay_rows(key: str, label: str, now: datetime, accept) -> tuple[list[dict]
 
 
 def _note_relay_down(key: str, label: str, age_min: float, now: datetime) -> None:
-    """One push a day per relay while it is down. Never costs the pass."""
+    """One push when a relay goes down, then a reminder a week while it stays down.
+    Never costs the pass."""
     try:
         alert_key, today = f"{key}_down_alert", now.date().isoformat()
-        if read_state(alert_key) == today:
-            return
+        last = read_state(alert_key)
+        try:
+            if last and (now.date() - datetime.fromisoformat(last).date()).days < RELAY_DOWN_REPEAT_DAYS:
+                return
+        except ValueError:
+            pass  # an unreadable stamp: send, and overwrite it
         if push_note(f"Job bot: the {label} relay is down",
                      f"Its last good read of {label} was {age_min / 60:.0f} hours ago, so new {label} "
                      "postings are not reaching the watcher. The machine that runs it is asleep, off, "

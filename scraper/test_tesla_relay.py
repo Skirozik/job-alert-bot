@@ -333,7 +333,10 @@ w._tesla_relay_rows(now + timedelta(minutes=5))
 w._tesla_relay_rows(now + timedelta(hours=3))
 check("no second note the same day", len(notes) == 1, str(notes))
 w._tesla_relay_rows(now + timedelta(hours=5))   # past midnight UTC
-check("one more the next day while it stays down", len(notes) == 2, str(notes))
+w._tesla_relay_rows(now + timedelta(days=6))
+check("nor the next day, nor six days on (a relay that stays refused is not a daily nag)", len(notes) == 1, str(notes))
+w._tesla_relay_rows(now + timedelta(days=7))
+check("a reminder after a week while it stays down", len(notes) == 2, str(notes))
 w.push_note = lambda title, message: False
 states.pop(f"{w.TESLA_RELAY_KEY}_down_alert")
 w._tesla_relay_rows(now)
