@@ -52,11 +52,13 @@ def _page_missing(url: str) -> bool:
 
 _TIER_EMOJI = {"APPLY": "🟢", "APPLY_CAVEAT": "🟢"}
 _TIER_TAGS = {"APPLY": "green_circle", "APPLY_CAVEAT": "warning"}
-# APPLY_CAVEAT is high priority too. It is on the same list as APPLY and is
-# meant to reach him the same way — the caveat is context, not a downgrade.
-# Before this it fell through to "default", which ntfy delivers silently:
-# the push was recorded as sent and never alerted the phone.
-_TIER_PRIORITY = {"APPLY": "high", "APPLY_CAVEAT": "high"}
+# Only a starred job buzzes the phone. About 150 pushes a day at "high" meant the
+# three that mattered on 2026-12-08 (one star, two caveats) went by unnoticed, so
+# unstarred APPLY and APPLY_CAVEAT now arrive at "low": listed, no sound. Not
+# "default", which some ntfy clients still vibrate on, and not "min", which they
+# hide until the list is opened. "urgent" stays reserved for push_canary.
+_TIER_PRIORITY = {"APPLY": "low", "APPLY_CAVEAT": "low"}
+_STARRED_PRIORITY = "high"
 
 
 def push_job(job: dict, title_prefix: str = "") -> bool:
@@ -116,11 +118,11 @@ def push_job(job: dict, title_prefix: str = "") -> bool:
                 "Title": (title_prefix + ("GOLD - " if starred else "")
                           + f"{job.get('company', '')} - {job.get('title', '')}"
                           ).encode("ascii", "replace").decode("ascii"),
-                # Priority deliberately unchanged. "urgent" is reserved for the
-                # scraper-broken canary in push_canary; if starred jobs also
-                # went urgent, the alert that means "your pipeline is down"
-                # would stop standing out, which is the more expensive failure.
-                "Priority": _TIER_PRIORITY.get(tier, "default"),
+                # A star is "high", never "urgent": that is the scraper-broken
+                # canary in push_canary, and if starred jobs also went urgent,
+                # the alert that means "your pipeline is down" would stop
+                # standing out, which is the more expensive failure.
+                "Priority": _STARRED_PRIORITY if starred else _TIER_PRIORITY.get(tier, "low"),
                 # ntfy renders the "star" shortcode as a real star in the
                 # notification list, so it is scannable without opening it.
                 "Tags": ("star," if starred else "") + _TIER_TAGS.get(tier, "yellow_circle"),

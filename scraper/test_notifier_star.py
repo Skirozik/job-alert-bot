@@ -64,7 +64,7 @@ check("Title survives ascii encoding with NO '?' substitution",
       "?" not in title,
       f"an emoji in the Title becomes '?' after .encode('ascii','replace'): {title!r}")
 check("Title is pure ascii", all(ord(ch) < 128 for ch in title), title)
-check("Priority is still high, not urgent",
+check("Priority is high, not urgent",
       sent["headers"]["Priority"] == "high",
       "urgent is reserved for the scraper-down canary; diluting it is worse")
 check("the tier line is still present under the star",
@@ -80,6 +80,15 @@ check("Tags has no star prefix", not sent["headers"]["Tags"].startswith("star,")
       sent["headers"]["Tags"])
 check("still carries the tier and location",
       "APPLY" in sent["body"] and "Redmond" in sent["body"])
+check("arrives quietly: Priority low, so only stars buzz the phone",
+      sent["headers"]["Priority"] == "low", sent["headers"]["Priority"])
+
+print("\n-- a caveat is listed, not buzzed --")
+
+notifier.push_job({**PLAIN, "tier": "APPLY_CAVEAT"})
+check("APPLY_CAVEAT goes out at low priority", sent["headers"]["Priority"] == "low",
+      sent["headers"]["Priority"])
+check("and still carries its warning tag", "warning" in sent["headers"]["Tags"], sent["headers"]["Tags"])
 
 print("\n-- Easy Apply is never starred, even at a listed company --")
 
@@ -88,6 +97,7 @@ check("no star emoji on an Easy Apply push", "⭐" not in sent["body"])
 check("no GOLD in the title", "GOLD" not in sent["headers"]["Title"])
 check("but the push still goes out", "APPLY" in sent["body"],
       "the gate suppresses the STAR, never the notification itself")
+check("and quietly", sent["headers"]["Priority"] == "low", sent["headers"]["Priority"])
 
-print(f"\n{17 - _fails} passed, {_fails} failed")
+print(f"\n{21 - _fails} passed, {_fails} failed")
 sys.exit(1 if _fails else 0)
