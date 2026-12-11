@@ -159,6 +159,15 @@ check("a description is read for each internship", out[1].get("description") == 
 check("a refused detail read still relays the posting, title only", out[0].get("description") is None and "JR13" in fetched[0])
 check("a pure co-op is relayed without a detail read", out[2].get("description") is None and not any("JR14" in u for u in fetched))
 
+multi = posting("Acme", 15, posted="2026-11-20T00:00:00+00:00")
+multi["location"] = "2 Locations"
+named = posting("Acme", 16, posted="2026-11-16T00:00:00+00:00")
+out = r.describe([multi, named], fetch=lambda url: ("Build things.", "Vietnam, Ho Chi Minh City; Vietnam, Hanoi"))
+check("'2 Locations' becomes the posting's own places, so the non-US rule can read them",
+      out[0]["location"] == "Vietnam, Ho Chi Minh City; Vietnam, Hanoi" and out[0]["description"] == "Build things.",
+      str(out[0]["location"]))
+check("a location that names a place is left as the list gave it", out[1]["location"] == named["location"], out[1]["location"])
+
 r.MAX_DESCRIPTIONS, _max = 1, r.MAX_DESCRIPTIONS
 out = r.describe(jobs, fetch=fake_fetch)
 check("past the per-run cap, a posting waits for the next run", len(out) == 1 and "JR13" in out[0]["url"], str(len(out)))

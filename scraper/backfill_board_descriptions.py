@@ -37,7 +37,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from ats_sources import smartrecruiters_page_url
 from db import get_client
-from external_descriptions import _SR_API_PATH, fetch_external_posting
+from external_descriptions import _SR_API_PATH, fetch_board_posting, opaque_location
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                     datefmt="%H:%M:%S", stream=sys.stdout)
@@ -51,15 +51,16 @@ WORKDAY_PAUSE_S = 8.0
 WORKDAY_RETRY_S = 20.0
 
 
-def read_posting(link: str) -> str | None:
-    """One posting's description, paced for the site it is on. A Workday miss is tried once more."""
+def read_posting(link: str) -> tuple[str | None, str | None]:
+    """(description, the posting's own places) for one posting, paced for the site it is on.
+    A Workday miss is tried once more."""
     workday = "myworkdayjobs.com" in urlparse(link or "").netloc.lower()
-    desc, _ = fetch_external_posting(link)
+    desc, places = fetch_board_posting(link)
     if workday and not desc:
         time.sleep(WORKDAY_RETRY_S)
-        desc, _ = fetch_external_posting(link)
+        desc, places = fetch_board_posting(link)
     time.sleep(WORKDAY_PAUSE_S if workday else PAUSE_S)
-    return desc
+    return desc, places
 
 
 def public_link(url: str) -> str | None:
@@ -79,7 +80,7 @@ def main() -> int:
     client = get_client()
 
     rows = (client.table("jobs")
-            .select("id,company,title,url,apply_url,found_at")
+            .select("id,company,title,location,url,apply_url,found_at")
             .eq("search_term", "ats-watch").eq("tier", "APPLY_CAVEAT").eq("status", "new")
             .is_("description", "null").gte("found_at", since)
             .order("found_at").execute().data) or []
@@ -88,13 +89,15 @@ def main() -> int:
     requeued = unread = 0
     for r in rows:
         link = r.get("apply_url") or r.get("url") or ""
-        desc = read_posting(link)
+        desc, places = read_posting(link)
         label = f"{r.get('found_at', '')[:16]}  {(r.get('company') or '?')[:22]:<22} {(r.get('title') or '')[:48]}"
         if not desc or len(desc) < MIN_REAL_DESCRIPTION:
             unread += 1
             print(f"  no read   {label}")
             continue
         change = {"description": desc, "tier": "PENDING"}
+        if places and opaque_location(r.get("location")):
+            change["location"] = places   # "2 Locations" hides a foreign-only posting from the non-US rule
         page = public_link(r.get("url") or "")
         if page:
             change["url"] = change["apply_url"] = page

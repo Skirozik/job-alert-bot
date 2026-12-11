@@ -55,7 +55,7 @@ from ats_config import ATS_COMPANIES
 from ats_sources import MAX_LEN, fetch_workday_listings, iter_workday_pages
 from ats_watch import _always_full_tokens, _record_unsorted, title_gate
 from db import StateUnavailable, find_unknown_candidates, insert_jobs, job_norm_key, read_state, set_state
-from external_descriptions import _fetch_workday
+from external_descriptions import _fetch_workday, fetch_workday_posting, opaque_location
 from main import _freshest_first, _is_pure_coop_title
 from target_key import definitive_target_key
 
@@ -167,19 +167,27 @@ def split(jobs: list[dict]) -> tuple[list[dict], list[dict]]:
     return ineligible, to_classify
 
 
-def describe(jobs: list[dict], fetch=_fetch_workday) -> list[dict]:
+def describe(jobs: list[dict], fetch=fetch_workday_posting) -> list[dict]:
     """The rows to relay this run, newest first, with a description read for each one
     the model will see. Past MAX_DESCRIPTIONS a posting waits for the next run rather
     than going over title only. A pure co-op title is relayed without a read: the
-    watcher stores it without a model call."""
+    watcher stores it without a model call.
+
+    The same read names the posting's places. The list says only "2 Locations" for a
+    posting open at more than one site, which hides a foreign-only one from the
+    classifier's non-US rule, so that count is replaced with the places themselves.
+    fetch returns (description, places), or just the description."""
     out: list[dict] = []
     for job in _freshest_first(jobs):
         if len(out) >= MAX_DESCRIPTIONS:
             break
         if not _is_pure_coop_title(job["title"]):
             try:
-                text = fetch(job["url"])
+                got = fetch(job["url"])
+                text, places = got if isinstance(got, tuple) else (got, None)
                 job["description"] = (text or "")[:MAX_LEN] or None
+                if places and opaque_location(job.get("location")):
+                    job["location"] = places
             except Exception as exc:  # classified on its title alone, as other boards' are
                 log.warning("No description for %s (%s): %s", job["id"], job["title"], exc)
             time.sleep(DETAIL_PAUSE_S)

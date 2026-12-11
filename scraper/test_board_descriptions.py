@@ -138,7 +138,7 @@ check("page url needs a numeric id", ats_sources.smartrecruiters_page_url("Linke
 
 print("\n-- process_job: a board row with no description is read before it is classified --")
 seen, asked = {}, []
-saved = {k: getattr(main, k) for k in ("get_job_row", "fetch_external_posting", "classify", "insert_job")}
+saved = {k: getattr(main, k) for k in ("get_job_row", "fetch_board_posting", "classify", "insert_job")}
 main.get_job_row = lambda job_id: None
 main.classify = lambda job: (seen.update(job), {"tier": "INELIGIBLE", "reason": "test", "suggested_resume": "General"})[1]
 main.insert_job = lambda job: True
@@ -149,7 +149,7 @@ def fake_fetch(url):
     return ("Job Description: You will hunt threats. " * 10, "Mountain View, CA")
 
 
-main.fetch_external_posting = fake_fetch
+main.fetch_board_posting = fake_fetch
 try:
     job = dict(row, id="ats:test1")
     main.process_job(job)
@@ -174,12 +174,50 @@ try:
     check("...and is still classified, on what it has", seen.get("id") == "ats:test4" and not seen.get("description"))
 
     asked.clear(); seen.clear()
-    main.fetch_external_posting = lambda url: (asked.append(url), (None, None))[1]
+    main.fetch_board_posting = lambda url: (asked.append(url), (None, None))[1]
     main.process_job(dict(row, id="ats:test5"))
     check("a read that fails still classifies on the title", seen.get("id") == "ats:test5" and not seen.get("description"))
+
+    print("\n-- '2 Locations' is replaced by the posting's own places (the Nvidia Vietnam posting, 2026-12-11) --")
+    seen.clear()
+    main.fetch_board_posting = lambda url: ("Build agents. " * 30, "Vietnam, Ho Chi Minh City; Vietnam, Hanoi")
+    main.process_job(dict(row, id="ats:test6", url=wd, apply_url=wd, company="Nvidia", location="2 Locations"))
+    check("the classifier sees where the job is", seen.get("location") == "Vietnam, Ho Chi Minh City; Vietnam, Hanoi",
+          str(seen.get("location")))
+    seen.clear()
+    main.process_job(dict(row, id="ats:test7", url=wd, apply_url=wd, company="Nvidia", location="US, CA, Santa Clara"))
+    check("a location that already names a place is left alone", seen.get("location") == "US, CA, Santa Clara",
+          str(seen.get("location")))
 finally:
     for k, v in saved.items():
         setattr(main, k, v)
+
+print("\n-- Workday: the posting's places come back with its description --")
+WD = "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/Vietnam-Ho-Chi-Minh-City/Intern_JR2031453"
+CXS = "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/job/"
+INFO = {"jobPostingInfo": {"jobDescription": "<p>" + "Build the AI agent platform. " * 12 + "</p>",
+                           "location": "Vietnam, Ho Chi Minh City", "additionalLocations": ["Vietnam, Hanoi", "Vietnam, Hanoi"]}}
+net = Net([(CXS, Resp(200, INFO))])
+saved_get = ed.requests.get
+ed.requests.get = net
+try:
+    desc, places = ed.fetch_workday_posting(WD)
+    only_desc = ed._fetch_workday(WD)
+    board = ed.fetch_board_posting(WD)
+    tracker = ed.fetch_external_posting(WD)
+    ed.requests.get = Net([(CXS, Resp(429))])
+    refused = ed.fetch_board_posting(WD)
+finally:
+    ed.requests.get = saved_get
+check("every place the posting lists, once each, joined with '; '", places == "Vietnam, Ho Chi Minh City; Vietnam, Hanoi", str(places))
+check("the description is still text", bool(desc) and desc.startswith("Build the AI agent platform"), str(desc)[:40])
+check("_fetch_workday still returns the description alone (the relay tests and backfills call it)", only_desc == desc)
+check("a board row gets both", board == (desc, places), str(board)[:80])
+check("a tracker row's location is not touched by this (its rule is 'a clean U.S. location only')", tracker == (desc, None))
+check("a refused read gives nothing", refused == (None, None), str(refused))
+for text, want in (("2 Locations", True), ("14 locations", True), ("1 Location", True), ("US, CA, Santa Clara", False),
+                   ("", False), (None, False), ("2 Locations in Texas", False)):
+    check(f"opaque_location({text!r}) is {want}", ed.opaque_location(text) is want)
 
 print(f"\n{'ALL PASS' if not failures else f'{len(failures)} FAILED'}")
 sys.exit(1 if failures else 0)

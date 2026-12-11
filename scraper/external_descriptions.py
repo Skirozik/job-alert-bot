@@ -137,13 +137,42 @@ def _fetch_ashby(apply_url: str) -> Optional[str]:
     return text[:MAX_LEN] if text else None
 
 
+# What a Workday board list says for a posting open at more than one site: "2 Locations".
+# It names no place, so the classifier's non-US rule had nothing to read: on 2026-12-11 an
+# Nvidia internship open only in Ho Chi Minh City and Hanoi was classified APPLY.
+_OPAQUE_LOCATION = re.compile(r"^\s*\d+\s+locations?\s*$", re.I)
+
+
+def opaque_location(location) -> bool:
+    """True for a location that is only a count of places ("2 Locations")."""
+    return bool(_OPAQUE_LOCATION.match(location or ""))
+
+
 def _fetch_workday(apply_url: str) -> Optional[str]:
+    return fetch_workday_posting(apply_url)[0]
+
+
+def fetch_board_posting(apply_url: str) -> tuple[Optional[str], Optional[str]]:
+    """(description, the posting's own list of places) for a board row whose list gave no
+    description. The places come back only from Workday, whose list hides them behind a
+    count; the caller uses them only when its own location is such a count."""
+    if "myworkdayjobs.com" in urlparse(apply_url or "").netloc.lower():
+        try:
+            return fetch_workday_posting(apply_url)
+        except Exception as exc:
+            log.debug("Workday posting fetch failed for %s: %s", apply_url, exc)
+            return None, None
+    return fetch_external_posting(apply_url)[0], None
+
+
+def fetch_workday_posting(apply_url: str) -> tuple[Optional[str], Optional[str]]:
+    """(description, every place the posting lists, joined with "; ")."""
     # https://{tenant}.{wdN}.myworkdayjobs.com/[{locale}/]{site}/job/{...}
     parsed = urlparse(apply_url)
     tenant = parsed.netloc.split(".")[0]
     path = parsed.path.strip("/")
     if "/job/" not in path:
-        return None
+        return None, None
     pre_job, job_path = path.split("/job/", 1)
     candidates = [pre_job]
     segments = pre_job.split("/")
@@ -155,11 +184,13 @@ def _fetch_workday(apply_url: str) -> Optional[str]:
         resp = requests.get(cxs_url, headers=HEADERS, timeout=15)
         if not resp.ok:
             continue
-        data = resp.json()
-        desc_html = data.get("jobPostingInfo", {}).get("jobDescription", "")
+        info = resp.json().get("jobPostingInfo", {})
+        desc_html = info.get("jobDescription", "")
         if desc_html:
-            return _html_to_text(desc_html) or None
-    return None
+            places = [info.get("location"), *(info.get("additionalLocations") or [])]
+            places = list(dict.fromkeys(p.strip() for p in places if isinstance(p, str) and p.strip()))
+            return _html_to_text(desc_html) or None, "; ".join(places) or None
+    return None, None
 
 
 _SR_API_PATH = re.compile(r"/v1/companies/([^/]+)/postings/(\d+)")
