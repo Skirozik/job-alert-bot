@@ -29,3 +29,10 @@
 alter table public.jobs add column if not exists description_status text;
 alter table public.jobs add column if not exists description_attempts smallint;
 alter table public.jobs add column if not exists description_checked_at timestamptz;
+
+-- reclassify_recovered.py and the reports select by description_status; without
+-- an index that is a full scan and hit the statement timeout (2026-12-18). Only
+-- rows recovery has touched carry a status, so the partial index stays small.
+-- CONCURRENTLY: run outside a transaction.
+create index concurrently if not exists jobs_description_status_idx
+  on public.jobs (description_status, found_at desc) where description_status is not null;
