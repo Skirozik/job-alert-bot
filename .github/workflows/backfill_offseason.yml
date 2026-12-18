@@ -20,6 +20,10 @@ on:
         description: 'Leave rows at a gold-star company out'
         type: boolean
         default: true
+      exclude:
+        description: 'Companies to leave out, comma-separated (e.g. a site that is down)'
+        type: string
+        default: ''
 
 # Its own group: sharing the watcher's would hold tracker alerts for the whole
 # run. Two runs touching one row is safe: the insert is ON CONFLICT DO NOTHING
@@ -67,4 +71,5 @@ jobs:
           WRITE: ${{ inputs.write && '--write' || '' }}
           WINTER: ${{ inputs.include_winter && '--include-winter' || '' }}
           HOLD: ${{ inputs.hold_stars && '--hold-stars' || '' }}
-        run: python -X utf8 backfill_offseason.py $WRITE $WINTER $HOLD
+          EXCLUDE: ${{ inputs.exclude && format('--exclude {0}', inputs.exclude) || '' }}
+        run: python -X utf8 backfill_offseason.py $WRITE $WINTER $HOLD $EXCLUDE

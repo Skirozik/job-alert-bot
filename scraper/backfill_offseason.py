@@ -17,7 +17,7 @@ take, and how many rows sit at a gold-star company (those can become stars,
 and the apply agent picks stars up by found_at whether or not a push went out).
 
     cd scraper && python backfill_offseason.py                     # dry run
-    cd scraper && python backfill_offseason.py --write [--include-winter] [--hold-stars] [--limit N]
+    cd scraper && python backfill_offseason.py --write [--include-winter] [--hold-stars] [--exclude A,B] [--limit N]
 
 --hold-stars leaves rows at a gold-star company out entirely, for the owner to
 look at first. Run on Actions through backfill_offseason.yml, which has the
@@ -73,8 +73,15 @@ def could_star(job: dict) -> bool:
     return gold_star.is_starred({**job, "tier": "APPLY", "salary": None, "suggested_resume": None})
 
 
-def run(write: bool, include_winter: bool, limit: int, hold_stars: bool = False) -> None:
+def run(write: bool, include_winter: bool, limit: int, hold_stars: bool = False,
+        exclude: tuple = ()) -> None:
     rows = listings(include_winter)
+    if exclude:
+        # e.g. a company whose careers site is down: its pages cannot be read,
+        # so a run now would store it title-only. Left out, it stays unseen
+        # for a later run.
+        rows = [r for r in rows if not any(x.lower() in r["company"].lower() for x in exclude)]
+        print(f"Left out (--exclude {', '.join(exclude)})")
     for r in rows:
         r["norm_key"] = job_norm_key(r)
     unknown_ids = find_unknown_candidates(rows)
@@ -134,5 +141,6 @@ def run(write: bool, include_winter: bool, limit: int, hold_stars: bool = False)
 if __name__ == "__main__":
     args = sys.argv[1:]
     limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 10 ** 6
+    exclude = tuple(x for x in (args[args.index("--exclude") + 1].split(",") if "--exclude" in args else []) if x)
     run(write="--write" in args, include_winter="--include-winter" in args, limit=limit,
-        hold_stars="--hold-stars" in args)
+        hold_stars="--hold-stars" in args, exclude=exclude)
