@@ -56,6 +56,12 @@ jobs:
           # check which local copy of the profile is the one production uses.
           echo "Profile fingerprint: sha256 $(sha256sum Candidate_Profile_and_Filters.md | cut -c1-64), $(wc -c < Candidate_Profile_and_Filters.md) bytes"
 
+      - name: Fingerprint the classifier model
+        env:
+          CLASSIFIER_MODEL: ${{ secrets.CLASSIFIER_MODEL }}
+        # A hash, not the value: lets the owner confirm which model production uses.
+        run: echo "Classifier model fingerprint: sha256 $(printf '%s' "$CLASSIFIER_MODEL" | sha256sum | cut -c1-64)"
+
       - name: Reclassify
         working-directory: scraper
         env:
