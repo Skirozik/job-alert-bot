@@ -1,0 +1,51 @@
+name: Coverage Audit
+
+# Daily: compares a recent sample of published internships against the
+# database (scraper/coverage_audit.py). Read-only on jobs; writes bot_state
+# coverage_audit_last / coverage_audit_history, and pushes one low-priority
+# line only when misses pass a threshold or a rejection bucket doubles.
+
+on:
+  schedule:
+    # 13:30 UTC = 8:30 AM ET in winter (cron does not follow DST).
+    - cron: '30 13 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Report only (no bot_state write, no push)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: coverage-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: scraper/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r scraper/requirements.txt
+
+      - name: Audit
+        working-directory: scraper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          # classifier.py is imported for its location patterns only; no model is called.
+          ANTHROPIC_API_KEY: unused
+          CLASSIFIER_MODEL: unused
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python -X utf8 coverage_audit.py $DRY
