@@ -58,6 +58,16 @@ _SOURCES = [
      "speedyapply/2027-AI-College-Jobs"),
 ]
 
+# SimplifyJobs' off-season list (fall, winter and spring internships). Kept
+# out of _SOURCES until backfill_offseason.py has classified the rows already
+# on it, so enabling the source never turns that backlog into a burst of
+# pushes or a page of rows stored unread. Its tables carry a Terms column
+# ("Spring 2027, Summer 2027") that is read into job["terms"].
+OFFSEASON_SOURCE = (
+    "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/README-Off-Season.md",
+    "SimplifyJobs/Summer2027-Off-Season",
+)
+
 # Only pull recently-posted rows. These lists carry the entire season's
 # backlog (hundreds of rows); without this, the first run after enabling
 # this source would try to classify all of them in one go and blow the
@@ -95,11 +105,33 @@ def _parse_readme(markdown: str, source_name: str) -> list[dict]:
     return jobs
 
 
+# Terms that have already started or passed: a row listing only these is dropped.
+_PAST_TERM_RE = re.compile(r"\b(?:spring|summer|fall|autumn|winter)\s*(?:20)?(?:2[0-5]|26)\b", re.I)
+_TERM_RE = re.compile(r"\b(?:spring|summer|fall|autumn|winter)\s*(?:20)?\d\d\b", re.I)
+
+
+def _terms_column(table) -> Optional[int]:
+    """Index of the header cell named Terms, or None when the table has none."""
+    head = table.find("thead")
+    if not head:
+        return None
+    for i, th in enumerate(head.find_all("th")):
+        if th.get_text(strip=True).lower() == "terms":
+            return i
+    return None
+
+
+def _only_past_terms(terms: str) -> bool:
+    found = _TERM_RE.findall(terms or "")
+    return bool(found) and all(_PAST_TERM_RE.search(t) for t in found)
+
+
 def _parse_html_tables(markdown: str, source_name: str) -> list[dict]:
     soup = BeautifulSoup(markdown, "lxml")
     jobs = []
     for table in soup.find_all("table"):
         last_company = None
+        terms_col = _terms_column(table)
         body = table.find("tbody") or table
         for row in body.find_all("tr"):
             cells = row.find_all("td")
@@ -120,6 +152,12 @@ def _parse_html_tables(markdown: str, source_name: str) -> list[dict]:
                 age_text = cells[-1].get_text(strip=True)
 
                 job = _make_job(company, title, location, apply_url, age_text, source_name)
+                if job and terms_col is not None and terms_col < len(cells):
+                    # <br> separates terms in the cell; keep them comma-joined.
+                    terms = ", ".join(t.strip() for t in cells[terms_col].get_text("\n").split("\n") if t.strip())
+                    if _only_past_terms(terms):
+                        continue
+                    job["terms"] = terms or None
                 if job:
                     jobs.append(job)
             except Exception as exc:

@@ -1,0 +1,11 @@
+-- The internship terms a tracker lists for a posting ("Spring 2027, Fall 2027").
+--
+-- SimplifyJobs' off-season list carries a Terms column that no other field
+-- holds. It cannot ride inside `description`: a terms line there would lift a
+-- too-short description over the 200-character bar that marks it as real
+-- (classifier._MIN_REAL_DESCRIPTION), and would make an empty description
+-- non-null, hiding the row from the missing-description backfills.
+--
+-- Nullable, no default: adding it rewrites nothing and takes no lasting lock.
+-- Only rows from a tracker with a Terms column ever set it.
+alter table public.jobs add column if not exists terms text;

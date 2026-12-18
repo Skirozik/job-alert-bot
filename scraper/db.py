@@ -612,6 +612,9 @@ def _job_payload(job: dict) -> dict:
         "apply_url": job.get("apply_url"),
         "is_easy_apply": job.get("is_easy_apply", False),
         "salary": job.get("salary"),
+        # Always present, so a batch upsert has the same keys on every row.
+        # Set only by a tracker with a Terms column (migrations/20261218_jobs_terms.sql).
+        "terms": job.get("terms"),
     }
 
 

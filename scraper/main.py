@@ -703,6 +703,7 @@ def retry_pending() -> int:
             "company": row.get("company", ""),
             "location": row.get("location", ""),
             "description": row.get("description"),
+            "terms": row.get("terms"),
         }
         attempted += 1
         result = classify(job)

@@ -322,7 +322,7 @@ def classify(job: dict) -> dict:
 Title: {job.get("title", "")}
 Company: {job.get("company", "")}
 Location: {job.get("location", "")}
-Description: {job.get("description") or "(not available — classify on title/company/location only)"}"""
+{f"Terms (from tracker): {job['terms']}" + chr(10) if job.get("terms") else ""}Description: {job.get("description") or "(not available — classify on title/company/location only)"}"""
 
     global _API_HARD_DOWN
 
