@@ -146,7 +146,10 @@ main.insert_job = lambda job: True
 
 def fake_fetch(url):
     asked.append(url)
-    return ("Job Description: You will hunt threats. " * 10, "Mountain View, CA")
+    # A real posting names its own role; text that names none is dropped as
+    # another job's page (description_quality.assess).
+    return ("Job Description: Detection and Response internship. You will hunt threats. " * 10,
+            "Mountain View, CA")
 
 
 main.fetch_board_posting = fake_fetch

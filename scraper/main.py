@@ -19,6 +19,7 @@ Flow per run:
 """
 
 import logging
+import os
 import re
 import sys
 import time
@@ -43,7 +44,8 @@ from config import (SEARCH_TERMS, LOCATIONS, COMPANY_SEARCHES, LOOKBACK_SECONDS,
                     DEEP_SWEEP_INTERVAL_SECONDS)
 from linkedin import fetch_listings, fetch_description
 from github_sources import fetch_github_listings
-from external_descriptions import fetch_board_posting, fetch_external_posting, opaque_location
+from external_descriptions import (begin_fetch, fetch_board_posting, fetch_external_posting, opaque_location,
+                                   outcome_after)
 from classifier import classify
 from notifier import push_job, push_canary
 from db import (
@@ -316,6 +318,33 @@ def _board_posting_readable(job: dict) -> bool:
     return bool(host) and not any(host == h or host.endswith("." + h) for h in _NO_RUNNER_READ)
 
 
+# Workday answers GitHub's runners HTTP 429 (since 2026-11-16) and the owner's
+# PC normally. A Workday posting the runner cannot read is parked for
+# description_recovery.py, which runs on the PC every 10 minutes, instead of
+# being judged on its title: judged blind it is capped at APPLY_CAVEAT and can
+# never be starred, and a recovered description re-judged later cannot buzz the
+# phone a second time. If nothing reads it within AWAIT_MAX_MINUTES (db.py),
+# retry_pending judges it from its title as before.
+_HOME_READ_HOSTS = ("myworkdayjobs.com", "myworkdaysite.com")
+
+
+def _await_home_read(link: str, status) -> bool:
+    host = urlparse(link or "").netloc.lower()
+    return (os.environ.get("GITHUB_ACTIONS") == "true"
+            and any(host.endswith(h) for h in _HOME_READ_HOSTS)
+            and str(status or "").startswith(("temporary:", "blocked:")))
+
+
+def _park_for_description(job: dict) -> bool:
+    job["tier"] = "PENDING"
+    job["reason"] = "Awaiting description — read from the home connection, then classified"
+    job["suggested_resume"] = "General"
+    job["description_status"] = "awaiting"
+    if insert_job(job):
+        log.info("  Parked for its description (the runner was refused: Workday)")
+    return False
+
+
 def process_job(job: dict) -> bool:
     """Fetch description, classify, store, and notify for a single job that
     has already passed the title pre-filter (or is gh:-sourced, which skips
@@ -349,6 +378,11 @@ def process_job(job: dict) -> bool:
     if existing is not None and existing.get("tier") != "PENDING":
         log.info("  Already stored [tier=%s status=%s] — no re-fetch, no re-classify, no push",
                  existing.get("tier"), existing.get("status"))
+        return False
+    # Parked for its description: the home connection reads it, then retry_pending
+    # classifies it. Reading it again from here would only be refused again.
+    if existing is not None and existing.get("description_status") == "awaiting":
+        log.info("  Parked for its description — left to description recovery")
         return False
 
     # A blocked employer stops here: before the description fetch and before
@@ -394,12 +428,18 @@ def process_job(job: dict) -> bool:
         if job.get("description"):
             log.info("  ATS source — description already provided: %d chars", len(job["description"]))
         elif _board_posting_readable(job):
-            desc, places = fetch_board_posting(job.get("apply_url") or job.get("url") or "")
+            link = job.get("apply_url") or job.get("url") or ""
+            begin_fetch()
+            desc, places = fetch_board_posting(link)
+            desc, job["description_status"] = outcome_after(link, desc, job.get("title", ""))
+            if not desc and _await_home_read(link, job["description_status"]):
+                return _park_for_description(job)
             if desc:
                 job["description"] = desc
                 log.info("  ATS source — read the posting for its description: %d chars", len(desc))
             else:
-                log.info("  ATS source — no description in listing, and the posting's own page gave none")
+                log.info("  ATS source — no description in listing, and the posting's own page gave none (%s)",
+                         job["description_status"])
             # "2 Locations" tells the non-US rule nothing; the posting's own list of places does.
             if places and opaque_location(job.get("location")):
                 log.info("  Location from the posting: %s (the list said %s)", places, job.get("location"))
@@ -412,6 +452,8 @@ def process_job(job: dict) -> bool:
             job["description"] = desc
             log.info("  Description: %d chars", len(desc))
         else:
+            # Usually a 429: description recovery tries again from the home connection.
+            job["description_status"] = "temporary:linkedin_no_answer"
             log.info("  No description — classifying on title/company/location")
         if logo_url:
             job["logo_url"] = logo_url
@@ -426,12 +468,17 @@ def process_job(job: dict) -> bool:
             job["salary"] = salary_li
             log.info("  Salary (LinkedIn): %s", salary_li)
     else:
-        desc, employer_location = fetch_external_posting(job.get("apply_url", ""))
+        link = job.get("apply_url", "")
+        begin_fetch()
+        desc, employer_location = fetch_external_posting(link)
+        desc, job["description_status"] = outcome_after(link, desc, job.get("title", ""))
+        if not desc and _await_home_read(link, job["description_status"]):
+            return _park_for_description(job)
         if desc:
             job["description"] = desc
             log.info("  GitHub source — fetched description: %d chars", len(desc))
         else:
-            log.info("  GitHub source — no description available (unrecognized/unfetchable ATS)")
+            log.info("  GitHub source — no description (%s)", job["description_status"])
         # The employer's own U.S. location outranks the tracker's copy of it (speedyapply printed
         # Microsoft's Redmond roles as "Washington, DC"). norm_key is company + title, so dedup is unaffected.
         if employer_location and employer_location != job.get("location"):

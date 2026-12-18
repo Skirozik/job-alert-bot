@@ -112,7 +112,7 @@ check("description stored exactly as fetched", stored and stored[0]["description
 check("150 chars is still too short: title-only override applies (APPLY_CAVEAT)",
       stored and stored[0]["tier"] == "APPLY_CAVEAT", stored[0]["tier"] if stored else "")
 
-job = run("Build React apps. " * 20)
+job = run("Web development internship: build React apps for our web platform. " * 8)
 check("a real description: clean APPLY", stored and stored[0]["tier"] == "APPLY")
 check("the push is SPRING from the terms", pushed and pushed[0]["Title"].startswith("SPRING - ")
       and pushed[0]["Priority"] == "high", str(pushed[0]) if pushed else "no push")

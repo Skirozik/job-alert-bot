@@ -615,6 +615,8 @@ def _job_payload(job: dict) -> dict:
         # Always present, so a batch upsert has the same keys on every row.
         # Set only by a tracker with a Terms column (migrations/20261218_jobs_terms.sql).
         "terms": job.get("terms"),
+        # Why there is no description, when there is none (migrations/20261218_description_recovery.sql).
+        "description_status": job.get("description_status"),
     }
 
 
@@ -733,6 +735,9 @@ def claim_notification(job_id: str) -> tuple[bool, str]:
 # No migration needed: jobs.tier is unconstrained text and jobs_tier_idx
 # already covers this lookup.
 
+AWAIT_MAX_MINUTES = 90
+
+
 def fetch_pending_jobs(limit: int) -> list[dict]:
     """Parked jobs, oldest first — the oldest are closest to their deadlines.
 
@@ -740,10 +745,15 @@ def fetch_pending_jobs(limit: int) -> list[dict]:
     the scrape that follows it.
     """
     try:
+        # A row parked for its description waits for the home connection to read
+        # it (description_recovery.py), up to AWAIT_MAX_MINUTES; after that it is
+        # classified from its title, as before.
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=AWAIT_MAX_MINUTES)).isoformat()
         result = (
             get_client().table("jobs")
             .select("*")
             .eq("tier", "PENDING")
+            .or_(f"description_status.is.null,description_status.neq.awaiting,found_at.lt.{stale}")
             .order("found_at", desc=False)
             .limit(limit)
             .execute()

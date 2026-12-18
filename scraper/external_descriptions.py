@@ -15,11 +15,13 @@ title-only classification instead of blocking the run.
 """
 
 import html
+import json
 import logging
 import re
+import threading
 from collections import Counter
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -43,6 +45,37 @@ HEADERS = {
 MAX_LEN = 12000
 
 
+# What the last fetch on this thread saw, for fetch_posting_outcome: every HTTP
+# status in order, any exception, and whether a reader found the posting marked
+# closed. Readers keep returning text or None; this is the side channel that
+# says why a None happened, which nothing recorded before 2026-12-18.
+_seen = threading.local()
+
+
+def _reset_seen() -> None:
+    _seen.statuses, _seen.error, _seen.closed = [], None, False
+
+
+def _get(url, **kwargs):
+    kwargs.setdefault("headers", HEADERS)
+    kwargs.setdefault("timeout", 15)
+    if not hasattr(_seen, "statuses"):
+        _reset_seen()
+    try:
+        resp = requests.get(url, **kwargs)
+    except Exception as exc:
+        _seen.error = type(exc).__name__
+        raise
+    _seen.statuses.append(resp.status_code)
+    return resp
+
+
+def _mark_closed() -> None:
+    if not hasattr(_seen, "statuses"):
+        _reset_seen()
+    _seen.closed = True
+
+
 def fetch_external_description(apply_url: str) -> Optional[str]:
     return fetch_external_posting(apply_url)[0]
 
@@ -62,15 +95,25 @@ def fetch_external_posting(apply_url: str) -> tuple[Optional[str], Optional[str]
             return _fetch_lever(apply_url), None
         if "ashbyhq.com" in domain:
             return _fetch_ashby(apply_url), None
-        if "myworkdayjobs.com" in domain:
+        if "myworkdayjobs.com" in domain or "myworkdaysite.com" in domain:
             return _fetch_workday(apply_url), None
+        if domain == "apply.workable.com":
+            return _fetch_workable(apply_url), None
+        if domain.endswith(".bamboohr.com"):
+            return _fetch_bamboohr(apply_url), None
+        if "oraclecloud.com" in domain and "/hcmUI/CandidateExperience/" in apply_url:
+            return _fetch_oracle_hcm(apply_url), None
+        if domain.endswith("ultipro.com") and "opportunityid=" in apply_url.lower():
+            return _fetch_ultipro(apply_url), None
+        if domain == "jobs.apple.com":
+            return _fetch_apple(apply_url), None
         if "icims.com" in domain:
             return _fetch_icims(apply_url), None
         if "smartrecruiters.com" in domain:
             return _fetch_smartrecruiters(apply_url), None
         return _fetch_generic(apply_url)
     except Exception as exc:
-        log.debug("External description fetch failed for %s: %s", apply_url, exc)
+        log.info("External description fetch failed for %s: %s", apply_url, type(exc).__name__)
         return None, None
 
 
@@ -84,7 +127,7 @@ def _fetch_greenhouse(apply_url: str) -> Optional[str]:
     if not m:
         return None
     board, job_id = m.group(1), m.group(2)
-    resp = requests.get(
+    resp = _get(
         f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{job_id}",
         headers=HEADERS, timeout=15,
     )
@@ -104,7 +147,7 @@ def _fetch_lever(apply_url: str) -> Optional[str]:
     if not m:
         return None
     company, posting_id = m.group(1), m.group(2)
-    resp = requests.get(
+    resp = _get(
         f"https://api.lever.co/v0/postings/{company}/{posting_id}",
         headers=HEADERS, timeout=15,
     )
@@ -123,7 +166,7 @@ def _fetch_ashby(apply_url: str) -> Optional[str]:
     if not m:
         return None
     org, posting_id = m.group(1), m.group(2)
-    resp = requests.get(
+    resp = _get(
         f"https://api.ashbyhq.com/posting-api/job-board/{org}",
         headers=HEADERS, timeout=15,
     )
@@ -160,7 +203,7 @@ def fetch_board_posting(apply_url: str) -> tuple[Optional[str], Optional[str]]:
         try:
             return fetch_workday_posting(apply_url)
         except Exception as exc:
-            log.debug("Workday posting fetch failed for %s: %s", apply_url, exc)
+            log.info("Workday posting fetch failed for %s: %s", apply_url, type(exc).__name__)
             return None, None
     return fetch_external_posting(apply_url)[0], None
 
@@ -168,12 +211,19 @@ def fetch_board_posting(apply_url: str) -> tuple[Optional[str], Optional[str]]:
 def fetch_workday_posting(apply_url: str) -> tuple[Optional[str], Optional[str]]:
     """(description, every place the posting lists, joined with "; ")."""
     # https://{tenant}.{wdN}.myworkdayjobs.com/[{locale}/]{site}/job/{...}
+    # https://{wdN}.myworkdaysite.com/[{locale}/]recruiting/{tenant}/{site}/job/{...}
     parsed = urlparse(apply_url)
     tenant = parsed.netloc.split(".")[0]
     path = parsed.path.strip("/")
     if "/job/" not in path:
         return None, None
     pre_job, job_path = path.split("/job/", 1)
+    if parsed.netloc.lower().endswith("myworkdaysite.com"):
+        parts = pre_job.split("/")
+        if "recruiting" not in parts or len(parts) < parts.index("recruiting") + 3:
+            return None, None
+        i = parts.index("recruiting")
+        tenant, pre_job = parts[i + 1], "/".join(parts[i + 2:])
     candidates = [pre_job]
     segments = pre_job.split("/")
     if len(segments) > 1 and re.match(r"^[a-zA-Z]{2}(-[a-zA-Z]{2})?$", segments[0]):
@@ -181,7 +231,7 @@ def fetch_workday_posting(apply_url: str) -> tuple[Optional[str], Optional[str]]
 
     for site in candidates:
         cxs_url = f"https://{parsed.netloc}/wday/cxs/{tenant}/{site}/job/{job_path}"
-        resp = requests.get(cxs_url, headers=HEADERS, timeout=15)
+        resp = _get(cxs_url, headers=HEADERS, timeout=15)
         if not resp.ok:
             continue
         info = resp.json().get("jobPostingInfo", {})
@@ -213,7 +263,7 @@ def _fetch_smartrecruiters(apply_url: str) -> Optional[str]:
         else _SR_PAGE_PATH.match(parsed.path)
     if not m:
         return None
-    resp = requests.get(f"https://api.smartrecruiters.com/v1/companies/{m.group(1)}/postings/{m.group(2)}",
+    resp = _get(f"https://api.smartrecruiters.com/v1/companies/{m.group(1)}/postings/{m.group(2)}",
                         headers=HEADERS, timeout=15)
     if not resp.ok:
         return None
@@ -232,7 +282,7 @@ def _fetch_icims(apply_url: str) -> Optional[str]:
     # the static HTML, but iCIMS also serves a lightweight server-rendered
     # iframe view (used to embed postings elsewhere) via ?in_iframe=1.
     sep = "&" if "?" in apply_url else "?"
-    resp = requests.get(f"{apply_url}{sep}in_iframe=1", headers=HEADERS, timeout=15)
+    resp = _get(f"{apply_url}{sep}in_iframe=1", headers=HEADERS, timeout=15)
     if not resp.ok:
         return None
     soup = BeautifulSoup(resp.text, "lxml")
@@ -241,6 +291,95 @@ def _fetch_icims(apply_url: str) -> Optional[str]:
         return None
     text = content.get_text(separator=" ", strip=True)
     return text[:MAX_LEN] if len(text) > 200 else None
+
+
+def _fetch_workable(apply_url: str) -> Optional[str]:
+    # https://apply.workable.com/{account}/j/{shortcode}[/apply]. The page is a
+    # script shell; the posting API it calls answers with the ad's three parts.
+    m = re.search(r"apply\.workable\.com/([^/]+)/j/([0-9A-Za-z]+)", apply_url)
+    if not m:
+        return None
+    resp = _get(f"https://apply.workable.com/api/v2/accounts/{m.group(1)}/jobs/{m.group(2)}")
+    if not resp.ok:
+        return None
+    data = resp.json() or {}
+    if str(data.get("state") or "").lower() not in ("", "published"):
+        _mark_closed()
+        return None
+    parts = [_html_to_text(data.get(k) or "") for k in ("description", "requirements", "benefits")]
+    return "\n\n".join(p for p in parts if p)[:MAX_LEN] or None
+
+
+def _fetch_bamboohr(apply_url: str) -> Optional[str]:
+    # https://{company}.bamboohr.com/careers/{id}. The page is a script shell;
+    # /careers/{id}/detail is the JSON it loads.
+    parsed = urlparse(apply_url)
+    m = re.search(r"/careers/(\d+)", parsed.path)
+    if not m:
+        return None
+    resp = _get(f"https://{parsed.netloc}/careers/{m.group(1)}/detail", headers={**HEADERS, "Accept": "application/json"})
+    if not resp.ok:
+        return None
+    opening = ((resp.json() or {}).get("result") or {}).get("jobOpening") or {}
+    if str(opening.get("jobOpeningStatus") or "Open").lower() != "open":
+        _mark_closed()
+        return None
+    return _html_to_text(opening.get("description") or "") or None
+
+
+def _fetch_oracle_hcm(apply_url: str) -> Optional[str]:
+    # https://{host}/hcmUI/CandidateExperience/{lang}/sites/{site}/job/{id}. The
+    # candidate site renders in the browser from Oracle's public recruiting REST
+    # resource, which this asks directly.
+    parsed = urlparse(apply_url)
+    m = re.search(r"/sites/([^/]+)/job/(\d+)", parsed.path)
+    if not m:
+        return None
+    site, job_id = m.group(1), m.group(2)
+    resp = _get(f"https://{parsed.netloc}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails",
+                params={"expand": "all", "onlyData": "true",
+                        "finder": f'ById;Id="{job_id}",siteNumber={site}'})
+    if not resp.ok:
+        return None
+    items = (resp.json() or {}).get("items") or []
+    if not items:
+        _mark_closed()   # the resource answers, but the requisition is no longer posted
+        return None
+    item = items[0]
+    # The role first, the employer's boilerplate last, so MAX_LEN can only cut boilerplate.
+    keys = ("ExternalDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr",
+            "OrganizationDescriptionStr", "CorporateDescriptionStr")
+    parts = [_html_to_text(item.get(k) or "") for k in keys]
+    return "\n\n".join(p for p in parts if p)[:MAX_LEN] or None
+
+
+_ULTIPRO_DETAIL = re.compile(r"CandidateOpportunityDetail\((\{.*?\})\);", re.S)
+
+
+def _fetch_ultipro(apply_url: str) -> Optional[str]:
+    # recruiting*.ultipro.com/{tenant}/JobBoard/{board}/OpportunityDetail?opportunityId={id}.
+    # The page renders in the browser, but the posting it renders is in the page
+    # as JSON: new US.Opportunity.CandidateOpportunityDetail({...}).
+    resp = _get(apply_url)
+    if not resp.ok:
+        return None
+    m = _ULTIPRO_DETAIL.search(resp.text)
+    if not m:
+        return None
+    data = json.loads(m.group(1))
+    if data.get("OpportunityIsClosed"):
+        _mark_closed()
+        return None
+    return _html_to_text(data.get("Description") or "") or None
+
+
+def _fetch_apple(apply_url: str) -> Optional[str]:
+    # jobs.apple.com/{locale}/details/{id}: the same reader the Apple watcher uses.
+    import career_sitemaps as cs   # imports the database client; loaded only when an Apple link needs it
+    status, page = cs._apple_get(apply_url)
+    if status is not None:
+        _seen.statuses = getattr(_seen, "statuses", []) + [status]
+    return cs.parse_apple_detail(page) if status == 200 and page else None
 
 
 # Containers career sites actually wrap a posting in, most specific first. The
@@ -378,7 +517,7 @@ def _fetch_eightfold(apply_url: str, page_html: str) -> tuple[Optional[str], Opt
     params = {"position_id": pid, "hl": "en"}
     if named:
         params["domain"] = named.most_common(1)[0][0]
-    resp = requests.get(f"https://{host}/api/pcsx/position_details", params=params, headers=HEADERS, timeout=15)
+    resp = _get(f"https://{host}/api/pcsx/position_details", params=params, headers=HEADERS, timeout=15)
     if resp.ok:
         data = (resp.json() or {}).get("data") or {}
         desc = _html_to_text(data.get("jobDescription") or "")
@@ -386,7 +525,7 @@ def _fetch_eightfold(apply_url: str, page_html: str) -> tuple[Optional[str], Opt
             return desc, _eightfold_us_location(data.get("standardizedLocations"))
     # The older endpoint answers where position_details 404s (Boston Scientific, Eaton, John Deere, and
     # some Microsoft postings). Its location strings are raw, so only the shapes above are trusted.
-    resp = requests.get(f"https://{host}/api/apply/v2/jobs/{pid}",
+    resp = _get(f"https://{host}/api/apply/v2/jobs/{pid}",
                         params={"domain": params["domain"]} if "domain" in params else None,
                         headers=HEADERS, timeout=15)
     if resp.ok:
@@ -399,7 +538,7 @@ def _fetch_eightfold(apply_url: str, page_html: str) -> tuple[Optional[str], Opt
 
 def _fetch_generic(apply_url: str) -> tuple[Optional[str], Optional[str]]:
     """Best-effort fallback for ATS platforms without a known public API."""
-    resp = requests.get(apply_url, headers=HEADERS, timeout=15)
+    resp = _get(apply_url, headers=HEADERS, timeout=15)
     if not resp.ok:
         return None, None
     if _EIGHTFOLD_PAGE.search(resp.text):
@@ -433,3 +572,99 @@ def _fetch_generic(apply_url: str) -> tuple[Optional[str], Optional[str]]:
     # (SPA) and we only got an empty shell — not worth passing to the
     # classifier as if it were a real description.
     return (text[:MAX_LEN] if len(text) > 200 else None), None
+
+
+# Sites whose postings exist only as a browser-built page with no public data
+# for it: Avature, Dayforce, ADP Workforce Now, UKG Ready (saashr), Meta. A
+# read returns a shell, so it is not attempted. Recorded as unsupported.
+_UNSUPPORTED_HOSTS = ("avature.net", "dayforcehcm.com", "workforcenow.adp.com", "saashr.com",
+                      "metacareers.com", "linkedin.com")
+
+
+def _host(url: str) -> str:
+    return urlparse(url or "").netloc.lower()
+
+
+def fetch_posting_outcome(apply_url: str, title: str = "") -> tuple:
+    """(description or None, places or None, status) for one posting link.
+
+    status is "ok" or the reason there is no description, named as in
+    jobs.description_status: temporary:<why>, closed:<why>, blocked:<why>,
+    unsupported:<host>, parse_failed:<host>, invalid:<why>. Text is returned only
+    when description_quality.assess accepts it for this title.
+    """
+    import description_quality
+    host = _host(apply_url)
+    if not host:
+        return None, None, "unsupported:no_link"
+    if any(host == h or host.endswith("." + h) for h in _UNSUPPORTED_HOSTS):
+        return None, None, f"unsupported:{host}"
+    _reset_seen()
+    places = None
+    try:
+        if "myworkdayjobs.com" in host or "myworkdaysite.com" in host:
+            text, places = fetch_workday_posting(apply_url)
+        else:
+            text, places = fetch_external_posting(apply_url)
+    except Exception as exc:
+        _seen.error = _seen.error or type(exc).__name__
+        text = None
+    statuses, error, closed = list(getattr(_seen, "statuses", [])), _seen.error, _seen.closed
+    if text:
+        ok, why = description_quality.assess(text, title)
+        if ok:
+            return text, places, "ok"
+        return None, None, why if ":" in why else f"{why}:{host}"
+    if closed:
+        return None, None, "closed:marked_closed"
+    if error:
+        return None, None, f"temporary:{error}"
+    last = statuses[-1] if statuses else None
+    if last in (404, 410):
+        return None, None, f"closed:http_{last}"
+    if last in (401, 403):
+        return None, None, f"blocked:http_{last}"
+    if last == 429 or (isinstance(last, int) and last >= 500):
+        return None, None, f"temporary:http_{last}"
+    if isinstance(last, int) and 400 <= last < 500:
+        return None, None, f"closed:http_{last}"
+    return None, None, f"parse_failed:{host}"
+
+
+def begin_fetch() -> None:
+    """Start recording for the next fetch on this thread (see outcome_after)."""
+    _reset_seen()
+
+
+def outcome_after(link: str, text, title: str = "") -> tuple:
+    """(text to keep or None, description_status or None) for a fetch that began
+    with begin_fetch(). Used where the scraper calls the readers directly.
+
+    Junk is dropped: a closed, login, access-denied or CAPTCHA page, a JavaScript
+    shell, a landing page or another job's text. Text that is merely short is
+    kept, as before, for the classifier's own title-only rule to judge. The
+    status names why there is no description, or is None when there is one.
+    """
+    import description_quality
+    host = _host(link)
+    if text:
+        ok, why = description_quality.assess(text, title)
+        if ok or why == "invalid:too_short":
+            return text, None
+        return None, why if ":" in why else f"{why}:{host}"
+    statuses, error, closed = list(getattr(_seen, "statuses", [])), getattr(_seen, "error", None), \
+        getattr(_seen, "closed", False)
+    if closed:
+        return None, "closed:marked_closed"
+    if error:
+        return None, f"temporary:{error}"
+    last = statuses[-1] if statuses else None
+    if last in (404, 410):
+        return None, f"closed:http_{last}"
+    if last in (401, 403):
+        return None, f"blocked:http_{last}"
+    if last == 429 or (isinstance(last, int) and last >= 500):
+        return None, f"temporary:http_{last}"
+    if any(host == h or host.endswith("." + h) for h in _UNSUPPORTED_HOSTS):
+        return None, f"unsupported:{host}"
+    return None, f"parse_failed:{host}" if host else "unsupported:no_link"
