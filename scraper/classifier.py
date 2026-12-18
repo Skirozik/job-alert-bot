@@ -26,6 +26,7 @@ from typing import Optional
 import anthropic
 from config import ANTHROPIC_API_KEY, CANDIDATE_PROFILE_PATH, CLASSIFIER_MODEL
 from salary_extraction import extract_salary
+import grad_window
 
 log = logging.getLogger(__name__)
 
@@ -372,6 +373,9 @@ Description: {job.get("description") or "(not available — classify on title/co
                             result.get("suggested_resume"), job.get("id"))
                 result["suggested_resume"] = "General"
 
+            # First: it undoes a wrong graduation-date rejection, and every
+            # override below must see the corrected tier.
+            result = _apply_grad_window_override(job, result)
             result = _apply_returning_intern_override(job, result)
             result = _apply_full_time_override(job, result)
             result = _apply_school_specific_override(job, result)
@@ -979,6 +983,79 @@ def _apply_school_specific_override(job: dict, result: dict) -> dict:
         f"Overridden: this co-op is restricted to students currently enrolled at "
         f"{school}, not {CANDIDATE_SCHOOL}."
     )
+    return result
+
+
+# A rejection that names one of these is not only about the graduation date,
+# so undoing the date part would not make the job open. Sponsorship and
+# citizenship are left out on purpose: the candidate is a US citizen, and the
+# model sometimes discusses visas in a reason and then dismisses them.
+_OTHER_HARD_BLOCK_RE = re.compile(
+    r"clearance|master'?s|\bms\b|ph\.?d|doctoral|graduate[- ](?:level|student|program|degree)"
+    r"|\bmajor\b|full[- ]time|unpaid|not an internship|new grad|enrolled at|school[- ]specific"
+    r"|not (?:a |an )?software|non-software"
+    # Class-year rules ("junior status", "Class of 2029", "high school
+    # students") are not date windows; this override cannot judge them.
+    r"|freshm[ae]n|sophomore|junior (?:status|year)|high school|class of\b|first[- ]year|second[- ]year",
+    re.IGNORECASE)
+_GRAD_REASON_RE = re.compile(r"graduat", re.IGNORECASE)
+
+
+def _apply_grad_window_override(job: dict, result: dict) -> dict:
+    """Undo a graduation-date rejection the posting does not support.
+
+    The model reads a posting's graduation window and then compares it with the
+    candidate's December 2027 date itself, and it gets that backwards: of 14
+    graduation-date rejections in the 60 days to 2026-12-17, 8 were inside the
+    posting's own window ("December 2025 or later", "December 2027 - May 2028").
+
+    The posting's description is the authority. The model's reason is used only
+    to decide that this IS a graduation-date rejection (it cites a window) and
+    as a cross-check. grad_window does the date comparison.
+
+      - The posting states one window and December 2027 is in it, and the
+        reason cites the same window: APPLY_CAVEAT, "Overridden: ...".
+      - Every window the posting states leaves December 2027 out: the
+        rejection stands.
+      - No description, no window in it, two different windows, or a window
+        that differs from the one the reason cites: APPLY_CAVEAT,
+        "Review: graduation requirement unclear ...", so the row reaches the
+        user instead of being silently dropped or silently passed.
+
+    Never raises a row to APPLY, and never touches a rejection that also names
+    another hard block, or one an earlier deterministic rule made.
+    """
+    if result.get("tier") != "INELIGIBLE" or result.get("hard_ineligible"):
+        return result
+    reason = result.get("reason") or ""
+    if not _GRAD_REASON_RE.search(reason) or _OTHER_HARD_BLOCK_RE.search(reason):
+        return result
+    cited = grad_window.reason_window(reason)
+    if cited is None:
+        return result
+
+    posted = grad_window.description_windows(job.get("description") or "")
+    if posted and not any(grad_window.fits(w) for w in posted):
+        return result
+
+    if len(posted) == 1 and posted[0] == cited:
+        log.info("  Graduation-window override: job %s, posting says %s",
+                 job.get("id"), posted[0].describe())
+        result["tier"] = "APPLY_CAVEAT"
+        result["reason"] = (
+            f"Overridden: posting's graduation window ({posted[0].describe()}) includes "
+            "December 2027; verify other requirements")
+        return result
+
+    if not posted:
+        found = "the posting states no graduation window"
+    elif len(posted) > 1:
+        found = "the posting states " + " and ".join(w.describe() for w in posted)
+    else:
+        found = f"posting says {posted[0].describe()}, rejection cited {cited.describe()}"
+    log.info("  Graduation-window review: job %s, %s", job.get("id"), found)
+    result["tier"] = "APPLY_CAVEAT"
+    result["reason"] = f"Review: graduation requirement unclear ({found})"
     return result
 
 
