@@ -31,10 +31,12 @@ if (typeof window !== 'undefined') {
  * kept in sync by hand.
  */
 export const COLS_BASE = 'id,title,company,location,url,tier,reason,status,found_at,apply_url,is_easy_apply,salary,logo_url'
-export const COLS_FULL = `${COLS_BASE},suggested_resume,cluster_id`
+export const COLS_FULL = `${COLS_BASE},suggested_resume,cluster_id,terms`
 /** Columns a persona's schema may lack. A 42703 naming one of these is
- *  answered by retrying without it; anything else is a real error. */
-export const OPTIONAL_COLS: readonly string[] = ['suggested_resume', 'cluster_id']
+ *  answered by retrying without it; anything else is a real error.
+ *  terms (migrations/20261218_jobs_terms.sql) is on the original project only:
+ *  the internship terms a tracker lists ("Spring 2027, Summer 2027"). */
+export const OPTIONAL_COLS: readonly string[] = ['suggested_resume', 'cluster_id', 'terms']
 
 /** Swap `select=*` for the explicit list, leaving every other param alone. */
 export function slimSelect(query: string, cols: string): string {

@@ -53,10 +53,12 @@ check('suggested_resume is NOT in COLS_BASE', !cols.includes('suggested_resume')
   'only the original schema has it; it belongs in COLS_FULL with a fallback')
 check('cluster_id is NOT in COLS_BASE', !cols.includes('cluster_id'),
   'only projects that ran 20261214_job_events_and_clusters.sql have it')
+check('terms is NOT in COLS_BASE', !cols.includes('terms'),
+  'only the original project has it (migrations/20261218_jobs_terms.sql)')
 check('COLS_FULL adds the optional columns on top of the base',
-  /const COLS_FULL = `\$\{COLS_BASE\},suggested_resume,cluster_id`/.test(src))
+  /const COLS_FULL = `\$\{COLS_BASE\},suggested_resume,cluster_id,terms`/.test(src))
 check('suggested_resume is declared optional, so a 42703 naming it is retried without it',
-  /OPTIONAL_COLS[^\n]*=\s*\[\s*'suggested_resume',\s*'cluster_id'\s*\]/.test(src)
+  /OPTIONAL_COLS[^\n]*=\s*\[\s*'suggested_resume',\s*'cluster_id',\s*'terms'\s*\]/.test(src)
   && src.includes('missingColumn(detail)') && src.includes('dropColumn(query, col)'),
   'without the retry, User A and User C get an empty dashboard')
 

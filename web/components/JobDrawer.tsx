@@ -193,12 +193,21 @@ export function JobDrawer({
 
         {/* Spring / January start. Not a star: it raises the phone alert but
             does not make the apply agent run (owner's choice, 2026-12-17). */}
-        {start && (
+        {(start || job.terms) && (
           <div style={{ marginTop: 'var(--s5)' }}>
-            <span style={{ fontSize: 'var(--text-meta)', letterSpacing: '0.06em',
-                           textTransform: 'uppercase', color: 'var(--accent)' }}>
-              {START_LABEL[start]}
-            </span>
+            {start && (
+              <span style={{ fontSize: 'var(--text-meta)', letterSpacing: '0.06em',
+                             textTransform: 'uppercase', color: 'var(--accent)' }}>
+                {START_LABEL[start]}
+              </span>
+            )}
+            {/* The terms the tracker lists, when the row came from one. */}
+            {job.terms && (
+              <div style={{ fontSize: 'var(--text-data)', color: 'var(--fg-muted)',
+                            marginTop: start ? 'var(--s1)' : undefined }}>
+                Terms (from tracker): {job.terms}
+              </div>
+            )}
           </div>
         )}
 

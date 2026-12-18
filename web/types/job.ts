@@ -60,6 +60,10 @@ export interface Job {
   // that have not run it. The id of the cluster's oldest member. Null or
   // missing means "not clustered", never "a singleton for sure".
   cluster_id?: string | null
+  // Optional for the same reason: migrations/20261218_jobs_terms.sql, on the
+  // original project only. The terms a tracker lists for the posting
+  // ("Spring 2027, Summer 2027"); null for every other source.
+  terms?: string | null
   status: Status
   posted_at: string | null
   found_at: string

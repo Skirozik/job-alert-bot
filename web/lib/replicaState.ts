@@ -14,7 +14,8 @@ import type { CountRow } from './viewQuery'
 
 /** Bump when the Job shape, the grouping rules or the snapshot layout change:
  *  an older snapshot is then discarded and the working set re-fetched. */
-export const REPLICA_VERSION = 1
+// 2 (2026-12-18): rows carry `terms`; older snapshots lack it.
+export const REPLICA_VERSION = 2
 /** A snapshot older than this is not trusted on boot. Must stay well under
  *  the change log's retention (30 days, migrations/20261214_...): a cursor
  *  older than the oldest retained event could have missed a change. */
