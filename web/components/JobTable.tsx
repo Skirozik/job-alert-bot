@@ -14,6 +14,7 @@ import {
   IconReset, IconBolt, IconChevron, IconStar,
 } from './icons'
 import { isStarred } from '@/lib/goldStar'
+import { preferredStart, START_LABEL } from '@/lib/termPref'
 import { useIsMobile } from '@/lib/useMediaQuery'
 
 const TIER_BAR: Record<string, string> = {
@@ -218,6 +219,7 @@ export function JobTable({
         const applyHref = applicationHref(job)
         const inelig = job.tier === 'INELIGIBLE'
         const starred = isStarred(job)
+        const start = preferredStart(job)
         const pending = hasPendingMutation(job, pendingIds)
         // Muted FOREGROUND, not an opacity filter — 40% opacity on a dark
         // theme is close to unreadable, and these rows still need to be
@@ -274,6 +276,16 @@ export function JobTable({
                       className="shrink-0 flex items-center"
                       style={{ color: 'var(--star)' }}>
                   <IconStar />
+                </span>
+              )}
+              {/* Spring / January start: a word, not a second icon, so it is
+                  never mistaken for the star. Same shrink-0 sibling idiom. */}
+              {start && !inelig && (
+                <span aria-label={START_LABEL[start]} title={START_LABEL[start]}
+                      className="shrink-0"
+                      style={{ fontSize: 'var(--text-meta)', color: 'var(--accent)',
+                               letterSpacing: '0.04em', textTransform: 'uppercase' }}>
+                  {start === 'january' ? 'Jan' : 'Spring'}
                 </span>
               )}
             </div>

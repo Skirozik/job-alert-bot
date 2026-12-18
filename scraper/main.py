@@ -202,38 +202,58 @@ def _is_student_worker_title(title: str) -> bool:
     return bool(_STUDENT_TOKEN_RE.search(t) and _SOFTWARE_TOKEN_RE.search(t))
 
 
+# A student term in the title marks a student role even with no intern word:
+# "Fullstack Software Developer (Spring '27)", "Software Engineering Analyst
+# (Spring 2027)". 35 such titles were pre-filtered in the 30 days to
+# 2026-12-17 without reaching the classifier, among them a run of Spring '27
+# developer roles at one employer. Full-time titles rarely name a season and a
+# year; the seniority and new-grad gates run before this one and still catch
+# the ones that do.
+_STUDENT_TERM_RE = re.compile(
+    r"\b(?:spring|summer|fall|autumn|winter)\s*(?:'|\u2019|20)?2[67]\b"
+    r"|\b20?2[67]\s+(?:spring|summer|fall|autumn|winter)\b"
+)
+
+
 def _is_non_internship_title(title: str) -> bool:
-    return not (_INTERN_TITLE_RE.search(title.lower()) or _is_student_worker_title(title))
+    t = title.lower()
+    return not (_INTERN_TITLE_RE.search(t) or _is_student_worker_title(title)
+                or _STUDENT_TERM_RE.search(t))
 
 
-# The owner is a senior (since 2026-09): a co-op term during the school year
-# would push back graduation, so pure co-ops were dismissed by hand on sight
-# (293 of them on 2026-09-13, and 44 of the 45 co-ops ever applied to were found
-# before that day). They kept arriving at ~50 a week, 315 of them unread in the
-# review queue by 2026-11-14, and one was pushed as a phone alert.
+# The owner is a senior graduating December 2027. Until 2026-12-17 every pure
+# co-op was blocked except a summer-only one, because a co-op during a school
+# term would push back graduation (293 dismissed by hand on 2026-09-13; ~50 a
+# week kept arriving). On 2026-12-17 the owner said he can take the spring
+# semester off, and chose: let a co-op through when it is spring, summer, or
+# names no term; keep blocking one that runs into the fall or winter, because
+# that would overlap his last semester.
 #
-# Kept: "Intern/Co-op" combos, which can be taken as a summer internship, and a
-# co-op whose title names only the summer ("2027 Summer Software Engineer Co-op",
-# 9 in that queue), which cannot overlap a school term. A title that names any
-# other term or a month ("Co-op (Summer/Fall)", "Spring 2027 ... Co-op - January
-# - June") is blocked.
+# So a pure co-op title (a co-op word and no intern word) is blocked only when
+# it names fall, autumn or winter, or a month from September to December:
+#   "Software Engineering Co-op (Summer/Fall)"      blocked
+#   "Software Engineering Co-op (Fall/Spring 2027)" blocked
+#   "Software Engineering Co-op (Spring/Summer 2027)" kept
+#   "Spring 2027 ... Co-op (January - June)"        kept
+#   "Software Engineering Co-op"                    kept (the posting decides)
+# "Intern/Co-op" combos were always kept and still are.
 #
 # Same trailing boundary as _INTERN_TITLE_RE, so "Co-op_Fall 2027" matches.
 # "Cooperative Education" is how some utilities and universities title one.
 _COOP_TITLE_RE = re.compile(r"\bco[\s-]?ops?(?![a-z0-9])|\bcooperative\s+education\b")
 _INTERN_WORD_RE = re.compile(r"\bintern(?:ship)?s?(?![a-z0-9])")
-_SUMMER_RE = re.compile(r"\bsummer\b")
-_OTHER_TERM_RE = re.compile(
-    r"\b(?:spring|fall|autumn|winter|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?"
-    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b"
+_FALL_OR_WINTER_RE = re.compile(
+    r"(?<![a-z])(?:fall|autumn|winter|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])"
 )
 
 
 def _is_pure_coop_title(title: str) -> bool:
+    """A co-op the owner cannot take: no intern word, and it names a fall or
+    winter term. See the comment above."""
     t = title.lower()
     if not _COOP_TITLE_RE.search(t) or _INTERN_WORD_RE.search(t):
         return False
-    return not (_SUMMER_RE.search(t) and not _OTHER_TERM_RE.search(t))
+    return bool(_FALL_OR_WINTER_RE.search(t))
 
 
 # Employers the candidate cannot be hired by, so a posting from one is noise no

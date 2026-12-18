@@ -8,6 +8,7 @@ import type { Grouped } from '@/lib/dupes'
 import { splitLocations, isLocationCountOnly, fullTimestamp, isDirect, applicationHref } from '@/lib/jobView'
 import { IconApplyFilled, IconApplyOutline, IconClose, IconBolt, IconStar } from './icons'
 import { starReasons, REASON_LABEL } from '@/lib/goldStar'
+import { preferredStart, START_LABEL } from '@/lib/termPref'
 import { greenhouseFormUrl } from '@/lib/greenhouseForm'
 
 const TIER_LABEL: Record<string, string> = {
@@ -59,6 +60,7 @@ export function JobDrawer({
   const applyHref = applicationHref(job)
   const greenhouseForm = greenhouseFormUrl(job)
   const stars = starReasons(job)
+  const start = preferredStart(job)
 
   // Escape closes. Arrow keys are handled by the table so they keep working
   // while the drawer is open — that is the whole point of the drawer, triage
@@ -186,6 +188,17 @@ export function JobDrawer({
                          color: 'var(--fg-muted)', display: 'grid', gap: '2px' }}>
               {stars.map(r => <li key={r}>{REASON_LABEL[r]}</li>)}
             </ul>
+          </div>
+        )}
+
+        {/* Spring / January start. Not a star: it raises the phone alert but
+            does not make the apply agent run (owner's choice, 2026-12-17). */}
+        {start && (
+          <div style={{ marginTop: 'var(--s5)' }}>
+            <span style={{ fontSize: 'var(--text-meta)', letterSpacing: '0.06em',
+                           textTransform: 'uppercase', color: 'var(--accent)' }}>
+              {START_LABEL[start]}
+            </span>
           </div>
         )}
 

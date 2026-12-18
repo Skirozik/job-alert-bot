@@ -1,0 +1,35 @@
+{
+  "_comment": [
+    "Spring 2027 / January 2027 starts: shared by scraper/term_pref.py (the push)",
+    "and web/lib/termPref.ts (the dashboard badge). Both assert every entry in",
+    "`cases`, the same contract star_rules.json has for the gold star.",
+    "",
+    "A preferred start is NOT a star. It raises the push to the starred priority",
+    "and shows a badge; it does not make the apply agent run (owner's choice,",
+    "2026-12-17: 'buzz only, no auto-apply')."
+  ],
+  "cases": [
+    {"name": "title: Spring 2027", "title": "Software Engineer Intern (Spring 2027)", "expected": "spring"},
+    {"name": "title: Spring '27", "title": "Fullstack Software Developer (Spring '27)", "expected": "spring"},
+    {"name": "title: Spring/Summer 2027", "title": "Embedded Software Engineering Intern - Spring/Summer 2027", "expected": "spring"},
+    {"name": "title: Winter/Spring 2027", "title": "Technical Program Management Intern (Winter/Spring 2027)", "expected": "spring"},
+    {"name": "title: spring with no year", "title": "Software Developer Spring Co-Op", "expected": "spring"},
+    {"name": "title: January 2027", "title": "Data Intern - January 2027 Start", "expected": "january"},
+    {"name": "title: Spring 2026 is over", "title": "Software Intern (Spring 2026)", "expected": null},
+    {"name": "title: summer only", "title": "Software Engineer Intern - Summer 2027", "expected": null},
+    {"name": "title: Fall/Spring runs through the fall", "title": "Software Engineering Co-op (Fall/Spring 2027)", "expected": null},
+    {"name": "title: 'Springfield' is a place", "title": "Software Intern - Springfield, IL", "expected": null},
+    {"name": "terms: Spring 2027 from the tracker", "title": "Software Engineer Intern", "terms": "Spring 2027, Summer 2027", "expected": "spring"},
+    {"name": "terms: Fall 2027 only", "title": "Software Engineer Intern", "terms": "Fall 2027", "expected": null},
+    {"name": "description: starts in January 2027", "title": "Web Development Engineer Intern",
+     "description": "About the role. This internship starts in January 2027 and runs 16 weeks. You will build React apps.", "expected": "january"},
+    {"name": "description: Spring 2027 internship", "title": "Data Engineering Intern",
+     "description": "We are hiring for our Spring 2027 internship program in Austin.", "expected": "spring"},
+    {"name": "description: interns for spring 2027 (plural)", "title": "Software Engineer Intern",
+     "description": "We're hiring: paid, remote software engineering interns for spring 2027 Most student internships are unpaid.", "expected": "spring"},
+    {"name": "description: a passing mention is not a start", "title": "Software Engineer Intern",
+     "description": "Our Spring 2027 product launch was a success. This is a summer role.", "expected": null},
+    {"name": "description: January 2026 is over", "title": "Software Engineer Intern",
+     "description": "The internship starts in January 2026.", "expected": null}
+  ]
+}

@@ -8,6 +8,7 @@ import requests
 from ats_config import ATS_COMPANIES
 from config import NTFY_TOPIC
 from gold_star import is_starred, reason_summary
+from term_pref import preferred_start
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +78,12 @@ def push_job(job: dict, title_prefix: str = "") -> bool:
     # query, no classifier call. See gold_star.py for the rule.
     starred = is_starred(job)
 
+    # A confirmed Spring 2027 / January 2027 start: the owner can take spring
+    # off and wants these first (2026-12-17). Same priority as a star, but it is
+    # NOT a star: the apply agent selects on is_starred alone, so this never
+    # makes it apply. Clean APPLY only; a caveat stays quiet.
+    spring = (not starred and tier == "APPLY") and preferred_start(job)
+
     body_lines = []
     if starred:
         # Emoji belong in the BODY only. The Title header below is encoded
@@ -85,6 +92,8 @@ def push_job(job: dict, title_prefix: str = "") -> bool:
         summary = reason_summary(job)
         if summary:
             body_lines.append(summary)
+    if spring:
+        body_lines.append("🌱 SPRING — starts in " + ("January 2027" if spring == "january" else "Spring 2027"))
     body_lines += [f"{emoji} {tier}", job.get("location", "")]
     if job.get("reason"):
         body_lines.append(f"Why: {job['reason']}")
@@ -115,17 +124,19 @@ def push_job(job: dict, title_prefix: str = "") -> bool:
             headers={
                 # "GOLD" as a WORD, never the emoji: this is ascii-encoded
                 # with errors="replace", so a star here would arrive as "?".
-                "Title": (title_prefix + ("GOLD - " if starred else "")
+                "Title": (title_prefix + ("GOLD - " if starred else "SPRING - " if spring else "")
                           + f"{job.get('company', '')} - {job.get('title', '')}"
                           ).encode("ascii", "replace").decode("ascii"),
                 # A star is "high", never "urgent": that is the scraper-broken
                 # canary in push_canary, and if starred jobs also went urgent,
                 # the alert that means "your pipeline is down" would stop
                 # standing out, which is the more expensive failure.
-                "Priority": _STARRED_PRIORITY if starred else _TIER_PRIORITY.get(tier, "low"),
+                "Priority": (_STARRED_PRIORITY if starred or spring
+                             else _TIER_PRIORITY.get(tier, "low")),
                 # ntfy renders the "star" shortcode as a real star in the
                 # notification list, so it is scannable without opening it.
-                "Tags": ("star," if starred else "") + _TIER_TAGS.get(tier, "yellow_circle"),
+                "Tags": ("star," if starred else "seedling," if spring else "")
+                        + _TIER_TAGS.get(tier, "yellow_circle"),
                 "Click": click,
                 **({"Actions": actions} if actions else {}),
             },

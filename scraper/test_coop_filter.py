@@ -24,21 +24,19 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
-# ---- blocked: a co-op with no internship word, during a school term -------
+# ---- blocked: a pure co-op that runs into the fall or winter --------------
+# Since 2026-12-17 only these are blocked: the owner can take spring off, but a
+# fall or winter term would overlap his last semester (graduating Dec 2027).
 for t in (
     "Software Engineering Co-op (Summer/Fall)",            # RTX, pushed 2026-11-15
-    "Spring 2027 Digital Workflow Automation Co-op (January - June)",
-    "Software Developer Spring Co-Op 2027 (Bellevue)",
-    "Spring & Summer 2027 Software Engineering Co-op",
-    "Software Engineering Co-op",                          # no term named at all
-    "Co-op, IT - Software Engineering - ATL (Spring 2027)",
+    "Software Engineering Co-op (Fall/Spring 2027)",       # RTX, 2026-12-14
+    "Software Engineer Co-op (Summer/Fall 2027) - Onsite", # RTX
     "Software Engineering Co-op_Fall 2027",                # underscore separator
     "FALL 2026: DIGITAL/SHARKS, PERFORMANCE DATA CO-OP, MARKETPLACE INTELLIGENCE (AUG",
-    "Software Engineer Co-Op | Northeastern University",
-    "Data Co-Ops",
-    "Applications Development Cooperative Education",
-    "COOPERATIVE EDUCATION STUDENT – LOAD FORECASTING",
     "Software Co Op - Fall 2027",                          # spaced spelling, made up
+    "Winter 2027 Software Co-op",
+    "Software Engineering Co-op (September - December 2027)",
+    "Data Co-op, Jan-Dec 2027",
 ):
     check(f"blocked: {t!r}", _is_pure_coop_title(t))
 
@@ -53,15 +51,28 @@ for t in (
     "2027 Summer Software Engineer Co-op",
     "Software Developer Co-Op - Summer 2027 - Indefinite Work Authorization Required",
     "Quality Data Science Co-Op - Summer 2027",
+    # spring and spring/summer co-ops: the owner can take spring off (2026-12-17)
+    "Software Engineering Co-op (Spring/Summer 2027)",     # RTX, 2026-12-10
+    "Spring 2027 Digital Workflow Automation Co-op (January - June)",
+    "Software Developer Spring Co-Op 2027 (Bellevue)",
+    "Spring & Summer 2027 Software Engineering Co-op",
+    "Co-op, IT - Software Engineering - ATL (Spring 2027)",
+    # no term named: the posting and the classifier decide
+    "Software Engineering Co-op",
+    "Data Co-Ops",
+    "Applications Development Cooperative Education",
     # "co-op"-looking words that are not co-ops
     "Software Engineer, Cooperative AI",
     "Engineering Manager, Cooperative Systems",
     "Director of Security Cooperation & U.S. Defense Programs",
     "Electrical Engineer Intern, Cooper Lighting Solutions - Spring 2027",
+    # month words inside other words are not months
+    "Software Co-op, Decision Science (Spring 2027)",
+    "Co-op - Autonomy Software (Summer 2027)",
 ):
     check(f"kept: {t!r}", not _is_pure_coop_title(t))
 
-check("one-word 'Coop' is a co-op", _is_pure_coop_title("Coop Software Developer"))
+check("one-word 'Coop' is a co-op", _is_pure_coop_title("Coop Software Developer - Fall 2027"))
 check("'cooperative' alone is not", not _is_pure_coop_title("Cooperative Robotics Engineer"))
 check("ordinary internship untouched", not _is_pure_coop_title("Software Engineer Intern - Summer 2027"))
 check("empty title", not _is_pure_coop_title(""))

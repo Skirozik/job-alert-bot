@@ -152,7 +152,7 @@ def fake_fetch(url):
 
 
 jobs = [posting("Acme", 12, posted="2026-11-18T00:00:00+00:00"), posting("Acme", 13, posted="2026-11-19T00:00:00+00:00"),
-        posting("Acme", 14, "Engineering Co-op (Spring 2027)", posted="2026-11-17T00:00:00+00:00")]
+        posting("Acme", 14, "Engineering Co-op (Fall 2027)", posted="2026-11-17T00:00:00+00:00")]
 out = r.describe(jobs, fetch=fake_fetch)
 check("newest first", [j["url"][-4:] for j in out] == ["JR13", "JR12", "JR14"], str([j["url"][-4:] for j in out]))
 check("a description is read for each internship", out[1].get("description") == "Build things.\nPython")
