@@ -67,9 +67,20 @@ log = logging.getLogger("description_recovery")
 ONGOING_DAYS = 7
 HISTORICAL_DAYS = 45
 PER_RUN = 40
+# Workday rate-limits a connection that reads too many postings: on 2026-12-18
+# a one-off pass of ~300 Workday reads at 1.5 s spacing over 20 minutes was
+# followed by HTTP 429 to every read from the home connection, which the Workday
+# relay shares. So every run reads at most WORKDAY_PER_RUN Workday postings,
+# WORKDAY_PAUSE_S apart, and stops reading Workday for the rest of the run at
+# the first 429. LinkedIn gets the same treatment. The historical backlog is
+# worked through by these scheduled runs, never by a burst.
+WORKDAY_PER_RUN = 10
 LINKEDIN_PER_RUN = 6
 PAUSE_S = 1.5
+WORKDAY_PAUSE_S = 4.0
 LINKEDIN_PAUSE_S = 5.0
+# Rows per (status, tier) selection query; only rows still due come back.
+SELECT_LIMIT = 60
 BACKOFF_MIN = (15, 60, 240, 720)          # before attempts 2, 3, 4 and 5
 MAX_ATTEMPTS = len(BACKOFF_MIN) + 1
 SINCE_KEY = "description_recovery_since"
@@ -135,7 +146,7 @@ def is_linkedin(row: dict) -> bool:
 
 # ── Selection ─────────────────────────────────────────────────────────────
 
-def _select(client, *, since: datetime, until: datetime | None, tiers: list, limit: int = 400,
+def _select(client, *, since: datetime, until: datetime | None, tiers: list, limit: int = SELECT_LIMIT,
             statuses=WORKABLE_STATUSES, extra=None) -> list:
     """Rows found in [since, until) with no description, in one of tiers, still
     open to the owner. One query per (status, tier), each an index range scan
@@ -146,7 +157,10 @@ def _select(client, *, since: datetime, until: datetime | None, tiers: list, lim
     for status in statuses:
         for tier in tiers:
             q = (client.table("jobs").select(COLS).eq("status", status).eq("tier", tier)
-                 .gte("found_at", _iso(since)).is_("description", "null"))
+                 .gte("found_at", _iso(since)).is_("description", "null")
+                 # Only rows that can still be due: never tried, temporary, or parked.
+                 .or_("description_status.is.null,description_status.like.temporary:*,"
+                      "description_status.eq.awaiting"))
             if until is not None:
                 q = q.lt("found_at", _iso(until))
             if extra:
@@ -190,9 +204,9 @@ def _rejection_filter(q):
 
 def select_historical(client, now: datetime, cutoff: datetime) -> list:
     since = now - timedelta(days=HISTORICAL_DAYS)
-    rows = _select(client, since=since, until=cutoff, tiers=["APPLY", "APPLY_CAVEAT"], limit=900)
+    rows = _select(client, since=since, until=cutoff, tiers=["APPLY", "APPLY_CAVEAT"])
     rejected = _select(client, since=max(now - timedelta(days=REJECTION_DAYS), since), until=cutoff,
-                       tiers=["INELIGIBLE"], limit=300, statuses=("new",), extra=_rejection_filter)
+                       tiers=["INELIGIBLE"], statuses=("new",), extra=_rejection_filter)
     rows += [r for r in rejected if rejection_worth_rechecking(r)]
     return sorted((r for r in rows if due(r, now)), key=priority)
 
@@ -283,39 +297,61 @@ def recovery_since(client, now: datetime, dry_run: bool) -> datetime:
     return now
 
 
+def _is_workday(row: dict) -> bool:
+    link = (row.get("apply_url") or row.get("url") or "").lower()
+    return "myworkdayjobs.com" in link or "myworkdaysite.com" in link
+
+
 def run(mode: str, dry_run: bool = False, limit: int = PER_RUN, client=None, now=None) -> dict:
+    """mode 'ongoing' (the schedule): rows found since recovery started, then the
+    historical backlog with whatever room is left. mode 'historical': only the
+    backlog. Both obey the same Workday and LinkedIn limits."""
     from db import get_client, get_state, set_state
     client = client or get_client()
     now = now or _now()
     cutoff = recovery_since(client, now, dry_run or mode == "historical")
-    rows = (select_ongoing(client, now, cutoff) if mode == "ongoing"
-            else select_historical(client, now, cutoff))
-    linkedin = [r for r in rows if is_linkedin(r)][:LINKEDIN_PER_RUN]
-    others = [r for r in rows if not is_linkedin(r)]
-    batch = (others + linkedin)[:limit] if mode == "ongoing" else rows[:limit]
+    rows = select_ongoing(client, now, cutoff) if mode == "ongoing" else []
+    if len(rows) < limit:
+        rows += select_historical(client, now, cutoff)
+    batch = rows[:limit]
     twins = twin_descriptions(client, batch)
-    log.info("%s: %d row(s) due, %d this run (%d LinkedIn), %d with a stored twin%s",
-             mode, len(rows), len(batch), sum(1 for r in batch if is_linkedin(r)), len(twins),
+    log.info("%s: %d row(s) due, up to %d this run (Workday <= %d, LinkedIn <= %d), %d with a stored twin%s",
+             mode, len(rows), len(batch), WORKDAY_PER_RUN, LINKEDIN_PER_RUN, len(twins),
              " (dry run)" if dry_run else "")
 
     counts: dict = {}
     recovered = []
+    read = {"workday": 0, "linkedin": 0}
+    tripped = set()
     for row in batch:
+        family = "workday" if _is_workday(row) else "linkedin" if is_linkedin(row) else None
+        has_twin = bool(twins.get(row.get("target_key") or ""))
+        if family and not has_twin:
+            cap = WORKDAY_PER_RUN if family == "workday" else LINKEDIN_PER_RUN
+            if family in tripped or read[family] >= cap:
+                continue     # left due for a later run; nothing written
+            read[family] += 1
         try:
             text, outcome, source = read_row(row, twins)
         except Exception as exc:     # one bad row must not stop the run
             text, outcome, source = None, f"temporary:{type(exc).__name__}", "error"
+        if family and outcome in ("temporary:http_429", "temporary:linkedin_no_answer"):
+            tripped.add(family)
+            log.info("  %s is rate-limiting: no more %s reads this run", family, family)
         kind = outcome.split(":", 1)[0]
         counts[kind] = counts.get(kind, 0) + 1
-        log.info("  %-14s %-8s %s | %s | %s", outcome[:40], source, row["id"], row.get("company"), row.get("title"))
+        row_mode = "ongoing" if (_when(row.get("found_at")) or now) >= cutoff else "historical"
+        log.info("  %-14s %-8s %-10s %s | %s | %s", outcome[:40], source, row_mode, row["id"], row.get("company"),
+                 row.get("title"))
         if outcome == "ok":
             recovered.append(row)
         if not dry_run:
-            update = plan_write(row, text, outcome, mode, now)
+            update = plan_write(row, text, outcome, row_mode, now)
             if not write(client, row, update):
                 log.info("    not written: the row changed since it was read")
         if source != "twin":
-            time.sleep(LINKEDIN_PAUSE_S if source == "linkedin" else PAUSE_S)
+            time.sleep(WORKDAY_PAUSE_S if family == "workday" else LINKEDIN_PAUSE_S if family == "linkedin"
+                       else PAUSE_S)
 
     summary = {"at": _iso(now), "mode": mode, "due": len(rows), "tried": len(batch), "outcomes": counts,
                "dry_run": dry_run}

@@ -622,6 +622,10 @@ def fetch_posting_outcome(apply_url: str, title: str = "") -> tuple:
     last = statuses[-1] if statuses else None
     if last in (404, 410):
         return None, None, f"closed:http_{last}"
+    if last == 403 and ("myworkdayjobs.com" in host or "myworkdaysite.com" in host):
+        # Workday's posting API answers 403 for a posting it no longer publishes,
+        # while the board's other postings read normally (verified 2026-12-18).
+        return None, None, "closed:workday_403"
     if last in (401, 403):
         return None, None, f"blocked:http_{last}"
     if last == 429 or (isinstance(last, int) and last >= 500):
@@ -661,6 +665,8 @@ def outcome_after(link: str, text, title: str = "") -> tuple:
     last = statuses[-1] if statuses else None
     if last in (404, 410):
         return None, f"closed:http_{last}"
+    if last == 403 and ("myworkdayjobs.com" in host or "myworkdaysite.com" in host):
+        return None, "closed:workday_403"
     if last in (401, 403):
         return None, f"blocked:http_{last}"
     if last == 429 or (isinstance(last, int) and last >= 500):

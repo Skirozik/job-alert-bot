@@ -112,7 +112,11 @@ check("429: temporary", got[2] == "temporary:http_429", got[2])
 got = with_get([Resp(404), Resp(404)], lambda: E.fetch_posting_outcome(WD, "x"))
 check("404: closed", got[2] == "closed:http_404", got[2])
 got = with_get([Resp(403), Resp(403)], lambda: E.fetch_posting_outcome(WD, "x"))
-check("403: blocked (an access restriction, not retried)", got[2] == "blocked:http_403", got[2])
+check("Workday 403: closed (Workday's answer for a posting it no longer publishes), not retried",
+      got[2] == "closed:workday_403", got[2])
+GH = "https://boards.greenhouse.io/acme/jobs/123"
+got = with_get([Resp(403)], lambda: E.fetch_posting_outcome(GH, "x"))
+check("another site's 403: blocked (an access restriction), not retried", got[2] == "blocked:http_403", got[2])
 import requests as _rq
 got = with_get([_rq.exceptions.ConnectTimeout()], lambda: E.fetch_posting_outcome(WD, "x"))
 check("a timeout: temporary", got[2] == "temporary:ConnectTimeout", got[2])
@@ -282,7 +286,9 @@ check("the identical requisition (same target_key) lends its description, with n
       by["gh:twin"]["description"] == POSTING and "https://elsewhere.example/x" not in fetched)
 check("a look-alike (same company and title, other requisition) lends nothing",
       by["gh:lookalike"]["description"] is None and by["gh:lookalike"]["description_status"] == "closed:http_404")
-check("a row found before recovery started is left to the historical pass", by["gh:old"]["description"] is None)
+check("a row found before recovery started is stored and held, its tier untouched",
+      by["gh:old"]["description"] == POSTING and by["gh:old"]["description_status"] == "recovered_hold"
+      and by["gh:old"]["tier"] == "APPLY_CAVEAT")
 check("every write is conditional on the row still having no description, tier and status unchanged",
       all(("is_", ("description", "null")) in f and any(n == "eq" and a[0] == "status" for n, a in f)
           for f, _ in client.writes))
@@ -307,6 +313,30 @@ check("historical: a location rejection is not re-read", hb["gh:rej-loc"]["descr
 before = len(hist.writes)
 R.run("historical", client=hist, dry_run=True, now=NOW)
 check("a dry run writes nothing", len(hist.writes) == before)
+
+print("\n-- Workday is read gently: a cap per run, and a stop at the first 429 --")
+fetched.clear()
+wd_rows = [base(id=f"gh:wd{i}", apply_url=f"{WD}{i}", url=f"{WD}{i}") for i in range(R.WORKDAY_PER_RUN + 3)]
+capped = FakeClient([dict(r) for r in wd_rows])
+R.run("ongoing", client=capped, now=NOW)
+check(f"at most {R.WORKDAY_PER_RUN} Workday reads in a run", len(fetched) == R.WORKDAY_PER_RUN, str(len(fetched)))
+check("the rest are left due, with nothing written",
+      sum(1 for r in capped.rows if r["description_status"] is None) == 3)
+fetched.clear()
+
+
+def throttled(link, title=""):
+    fetched.append(link)
+    return None, None, "temporary:http_429"
+
+
+R.fetch_posting_outcome = throttled
+tripped = FakeClient([dict(r) for r in wd_rows])
+R.run("ongoing", client=tripped, now=NOW)
+check("the first 429 stops Workday reads for the run", len(fetched) == 1, str(len(fetched)))
+check("only that row is recorded (temporary, retried later)",
+      [r["description_status"] for r in tripped.rows].count("temporary:http_429") == 1)
+R.fetch_posting_outcome = fake_outcome
 
 print("\n-- the runner parks a Workday posting it cannot read --")
 saved = {k: getattr(main, k) for k in ("get_job_row", "fetch_external_posting", "classify", "insert_job", "push_job",
