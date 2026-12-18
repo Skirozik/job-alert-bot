@@ -50,7 +50,7 @@ import github_sources
 import gold_star
 import main
 from config import NTFY_TOPIC
-from db import find_unknown_candidates, get_client, get_state, job_norm_key, set_state
+from db import find_unknown_candidates, get_client, get_state, job_norm_key, norm_company, set_state
 from term_pref import preferred_start
 
 SAMPLE_DAYS = 3
@@ -199,40 +199,57 @@ def role_words(title: str) -> set:
         if w in _ROLE_NOISE or re.fullmatch(r"(?:20)?2\d", w):
             continue
         # "engineering" and "engineer", "analytics" and "analyst" are one role.
-        for suffix in ("ing", "ics", "ist", "er", "s"):
-            if len(w) > len(suffix) + 2 and w.endswith(suffix):
-                w = w[:-len(suffix)]
-        out.add(w)
+        # First five letters: "engineer"/"engineering", "analyst"/"analytics",
+        # "scientist"/"science" and "developer"/"development" become one word.
+        out.add(w[:5])
     return out
+
+
+def company_word(name: str) -> str:
+    """The first word of 3+ letters in the normalised company name: "B. Braun
+    Group" and "B. Braun Medical Inc. (US)" both give "braun"; "Panasonic
+    Holdings" and "Panasonic North America" both give "panasonic". Trackers
+    and LinkedIn spell the same employer differently, so exact names miss real
+    matches. An abbreviation ("UTA" for Utah Transit Authority) still misses."""
+    words = [w for w in re.findall(r"[a-z0-9]+", norm_company(name or "")) if len(w) >= 3]
+    return words[0] if words else ""
 
 
 def loose_matches(rows: list, since_days: int = 21) -> dict:
     """norm_key -> stored row, for rows the exact keys missed, matched on the
-    same company name and the same role words (terms, years, filler ignored).
-    One query per 40 company names, bounded by found_at."""
+    company's main word and the same role words (terms, years, filler ignored).
+    One query per 20 company words, bounded by found_at."""
     if not rows:
         return {}
     since = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat()
-    names = sorted({r["company"] for r in rows})
+    words = sorted({w for w in (company_word(r["company"]) for r in rows) if len(w) >= 3})
     cols = ("id, company, title, tier, reason, found_at, notified_at, norm_key, "
             "is_easy_apply, salary, suggested_resume")
     stored = []
-    for i in range(0, len(names), 40):
-        stored += (get_client().table("jobs").select(cols).in_("company", names[i:i + 40])
+    for i in range(0, len(words), 20):
+        pattern = ",".join(f"company.ilike.*{w}*" for w in words[i:i + 20])
+        stored += (get_client().table("jobs").select(cols).or_(pattern)
                    .gte("found_at", since).execute().data)
     out = {}
     for r in rows:
         want = role_words(r["title"])
-        if not want:
+        word = company_word(r["company"])
+        if not want or not word:
             continue
         for s in stored:
-            if s["company"] != r["company"]:
+            if company_word(s["company"]) != word:
                 continue
             have = role_words(s["title"])
             # Equal role words, or one side contains the other when the shorter
             # side is specific (3+ words). "Software Engineer" alone must not
             # match "Embedded Software Engineering".
-            if want == have or (want <= have and len(want) >= 3) or (have <= want and len(have) >= 3):
+            shared = len(want & have)
+            # Equal role words, or 3+ shared words covering three quarters of
+            # the shorter title ("CSR Intern, Health and Wellness Data and
+            # Analytics" vs the title with "Corporate Social Responsibility"
+            # spelled out). "Software Engineer" alone never matches
+            # "Embedded Software Engineering": only two words are shared.
+            if want == have or (shared >= 3 and shared >= 0.75 * min(len(want), len(have))):
                 if r["norm_key"] not in out or s["found_at"] < out[r["norm_key"]]["found_at"]:
                     out[r["norm_key"]] = s
     return out

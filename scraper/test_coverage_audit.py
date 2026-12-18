@@ -59,6 +59,17 @@ for a, b in same:
 check("generic role words differ from a specific one",
       C.role_words("Software Engineer Intern") != C.role_words("Embedded Software Engineering Intern"))
 
+same_co = [("B. Braun Group", "B. Braun Medical Inc. (US)"), ("Panasonic Holdings", "Panasonic North America"),
+           ("The Church of Jesus Christ of Latter-day Saints", "The Church of Jesus Christ of Latter-day Saints")]
+for a, b in same_co:
+    check(f"same employer: {a!r} ~ {b!r}", C.company_word(a) == C.company_word(b),
+          f"{C.company_word(a)} vs {C.company_word(b)}")
+check("different employers stay different", C.company_word("Clario") != C.company_word("Clarios"))
+check("'Data Scientist' ~ 'Data Science'", C.role_words("Data Scientist Intern") == C.role_words("Data Science Intern"))
+check("Pump SWE titles match as specific roles",
+      C.role_words("Software Engineering Intern, Active Devices Pump")
+      <= C.role_words("BBraun PA Active Devices Pump Software Engineering Intern"))
+
 print("\n-- rejection buckets --")
 check("title gate", C.bucket("Pre-filtered: no internship marker in title") == "title gate")
 check("co-op", C.bucket("Pre-filtered: co-op with no internship option") == "co-op")
