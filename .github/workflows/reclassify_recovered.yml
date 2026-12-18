@@ -60,7 +60,8 @@ jobs:
         env:
           CLASSIFIER_MODEL: ${{ secrets.CLASSIFIER_MODEL }}
         # A hash, not the value: lets the owner confirm which model production uses.
-        run: echo "Classifier model fingerprint: sha256 $(printf '%s' "$CLASSIFIER_MODEL" | sha256sum | cut -c1-64)"
+        run: |
+          echo "Classifier model fingerprint: sha256 $(printf '%s' "$CLASSIFIER_MODEL" | sha256sum | cut -c1-64)"
 
       - name: Reclassify
         working-directory: scraper
