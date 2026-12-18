@@ -292,6 +292,8 @@ class _Query:
 
 
 gw.get_state, gw.set_state, gw.read_state = get_state, set_state, read_state
+# The watcher records failing boards in bot_state each pass (ats_watch.report_board_failures).
+w.read_state, w.set_state = read_state, set_state
 gw.clear_state = lambda key: STATE.pop(key, None)
 gw.find_unknown_candidates = w.find_unknown_candidates = fake_unknown
 gw.get_client = _Query

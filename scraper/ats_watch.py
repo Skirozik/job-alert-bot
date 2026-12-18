@@ -39,6 +39,7 @@ if hasattr(sys.stdout, "reconfigure"):
 import apple_watch
 import google_watch
 from ats_config import ATS_COMPANIES
+import ats_sources
 from ats_sources import fetch_all_listings, WORKDAY_UNSORTED_COMPANIES
 import career_sitemaps
 from db import (QuotaExceeded, StateUnavailable, find_unknown_candidates, job_norm_key,
@@ -270,6 +271,28 @@ def _sweep(listings: list[dict], seen_ids: set[str], seen_norm_keys: set[str],
     return new_jobs, notified
 
 
+_FAILURES_KEY = "ats_board_failures"
+
+
+def report_board_failures(failures: dict, read: int) -> None:
+    """Say which boards failed this pass, apart from the ones that are just empty.
+
+    One WARNING line per pass when any failed, and the failing set in bot_state
+    (ats_board_failures) only when it changes, so a board that breaks is visible
+    in the database without a write on every five-minute pass.
+    """
+    if failures:
+        log.warning("%d of %d board(s) failed this pass (not empty: refused, missing or erroring): %s",
+                    len(failures), read, "; ".join(f"{c} ({w})" for c, w in sorted(failures.items())))
+    try:
+        stored = json.loads(read_state(_FAILURES_KEY) or "{}").get("boards") or {}
+    except (StateUnavailable, ValueError, AttributeError):
+        return
+    if stored != failures:
+        set_state(_FAILURES_KEY, json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                             "boards": failures}))
+
+
 def run():
     run_id = start_run("ats")
     if run_id is None:
@@ -374,6 +397,7 @@ def run():
             always_full=frozenset() if full else _always_full_tokens(),
             sort_report=sort_report if full else None,
         )
+        report_board_failures(dict(ats_sources.BOARD_FAILURES), len(boards))
         # Recorded once the boards are read, not after classifying: a crash in the
         # sweep below should not turn every following pass into another full read.
         # Anything it failed to store is read again by tomorrow's full sweep.

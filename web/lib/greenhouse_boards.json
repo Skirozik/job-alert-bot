@@ -23,12 +23,10 @@
   "Cloudflare": "cloudflare",
   "Coinbase": "coinbase",
   "Coursera": "coursera",
-  "Cribl": "cribl",
   "Databricks": "databricks",
   "Datadog": "datadog",
   "Discord": "discord",
   "DoorDash": "doordashusa",
-  "DriveWealth": "drivewealth",
   "Dropbox": "dropbox",
   "Duolingo": "duolingo",
   "Elastic": "elastic",
@@ -110,6 +108,5 @@
   "Waymo": "waymo",
   "Wing": "wing",
   "Wiz": "wizinc",
-  "Zscaler": "zscaler",
-  "xAI": "xai"
+  "Zscaler": "zscaler"
 }

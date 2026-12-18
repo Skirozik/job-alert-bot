@@ -39,6 +39,20 @@ import requests
 
 log = logging.getLogger(__name__)
 
+# Boards that failed during the current sweep: {company: why}. Every reader
+# fails soft (returns [] and logs), which made a board answering 404 on every
+# pass look exactly like a board with no openings: xAI, Cursor, Cribl and
+# DriveWealth returned 404 on every sampled run in 2026-12 while the workflow
+# reported success. A valid empty board records nothing here; a refused,
+# missing or erroring one records why. fetch_all_listings resets it.
+BOARD_FAILURES: dict = {}
+_FAILURES_LOCK = threading.Lock()
+
+
+def _record_failure(company: str, why) -> None:
+    with _FAILURES_LOCK:
+        BOARD_FAILURES[company] = str(why)
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -76,6 +90,7 @@ def fetch_greenhouse_listings(company: str, token: str) -> list[dict]:
         )
         if not resp.ok:
             log.warning("Greenhouse fetch failed for %s (token=%s): HTTP %s", company, token, resp.status_code)
+            _record_failure(company, f"HTTP {resp.status_code}")
             return []
         jobs = resp.json().get("jobs", [])
         result = []
@@ -91,6 +106,7 @@ def fetch_greenhouse_listings(company: str, token: str) -> list[dict]:
         return result
     except Exception as exc:
         log.error("Greenhouse fetch error for %s (token=%s): %s", company, token, exc)
+        _record_failure(company, type(exc).__name__)
         return []
 
 
@@ -133,6 +149,7 @@ def fetch_lever_listings(company: str, token: str) -> list[dict]:
         )
         if not resp.ok:
             log.warning("Lever fetch failed for %s (token=%s): HTTP %s", company, token, resp.status_code)
+            _record_failure(company, f"HTTP {resp.status_code}")
             return []
         jobs = resp.json()
         result = []
@@ -146,6 +163,7 @@ def fetch_lever_listings(company: str, token: str) -> list[dict]:
         return result
     except Exception as exc:
         log.error("Lever fetch error for %s (token=%s): %s", company, token, exc)
+        _record_failure(company, type(exc).__name__)
         return []
 
 
@@ -157,6 +175,7 @@ def fetch_ashby_listings(company: str, token: str) -> list[dict]:
         )
         if not resp.ok:
             log.warning("Ashby fetch failed for %s (token=%s): HTTP %s", company, token, resp.status_code)
+            _record_failure(company, f"HTTP {resp.status_code}")
             return []
         jobs = resp.json().get("jobs", [])
         result = []
@@ -170,6 +189,7 @@ def fetch_ashby_listings(company: str, token: str) -> list[dict]:
         return result
     except Exception as exc:
         log.error("Ashby fetch error for %s (token=%s): %s", company, token, exc)
+        _record_failure(company, type(exc).__name__)
         return []
 
 
@@ -197,6 +217,7 @@ def fetch_smartrecruiters_listings(company: str, token: str) -> list[dict]:
         )
         if not resp.ok:
             log.warning("SmartRecruiters fetch failed for %s (token=%s): HTTP %s", company, token, resp.status_code)
+            _record_failure(company, f"HTTP {resp.status_code}")
             return []
         postings = resp.json().get("content", [])
         result = []
@@ -215,6 +236,7 @@ def fetch_smartrecruiters_listings(company: str, token: str) -> list[dict]:
         return result
     except Exception as exc:
         log.error("SmartRecruiters fetch error for %s (token=%s): %s", company, token, exc)
+        _record_failure(company, type(exc).__name__)
         return []
 
 
@@ -413,6 +435,7 @@ def iter_workday_pages(company: str, token: str):
             if not resp.ok:
                 log.warning("Workday fetch failed for %s (token=%s) at offset %d: HTTP %s",
                             company, token, offset, resp.status_code)
+                _record_failure(company, f"HTTP {resp.status_code}")
                 return
             retried = False
 
@@ -460,6 +483,7 @@ def iter_workday_pages(company: str, token: str):
                         company, token, _WORKDAY_MAX_PAGES)
     except Exception as exc:
         log.error("Workday fetch error for %s (token=%s): %s", company, token, exc)
+        _record_failure(company, type(exc).__name__)
 
 
 # amazon.jobs is Amazon's own site, with a JSON search behind it. "intern" as the
@@ -494,6 +518,7 @@ def fetch_amazon_listings(company: str, token: str) -> list[dict]:
             )
             if not resp.ok:
                 log.warning("Amazon fetch failed for %s at offset %d: HTTP %s", company, offset, resp.status_code)
+                _record_failure(company, f"HTTP {resp.status_code}")
                 break
             data = resp.json() or {}
             jobs = data.get("jobs") or []
@@ -515,6 +540,7 @@ def fetch_amazon_listings(company: str, token: str) -> list[dict]:
                 break
     except Exception as exc:
         log.error("Amazon fetch error for %s: %s", company, exc)
+        _record_failure(company, type(exc).__name__)
     return result
 
 
@@ -575,6 +601,7 @@ def fetch_eightfold_listings(company: str, token: str) -> list[dict]:
                     continue
                 if not resp.ok:
                     log.warning("Eightfold fetch failed for %s (%s) at start %d: HTTP %s", company, host, start, resp.status_code)
+                    _record_failure(company, f"HTTP {resp.status_code}")
                     break
                 data = (resp.json() or {}).get("data") or {}
                 positions = data.get("positions") or []
@@ -594,6 +621,7 @@ def fetch_eightfold_listings(company: str, token: str) -> list[dict]:
                 time.sleep(_EIGHTFOLD_PAGE_PAUSE_S)
     except Exception as exc:
         log.error("Eightfold fetch error for %s (%s): %s", company, host, exc)
+        _record_failure(company, type(exc).__name__)
     return result
 
 
@@ -658,6 +686,8 @@ def fetch_all_listings(companies: dict, full: bool = True, always_full: frozense
             return {}
         return {"full": full or cfg["token"] in always_full, "sort_report": sort_report}
 
+    with _FAILURES_LOCK:
+        BOARD_FAILURES.clear()
     all_jobs: list[dict] = []
     with ThreadPoolExecutor(max_workers=_SWEEP_WORKERS) as pool:
         futures = {

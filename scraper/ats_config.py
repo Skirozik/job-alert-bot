@@ -124,7 +124,9 @@ ATS_COMPANIES["AvidXchange"] = {"platform": "greenhouse", "token": "avidxchangei
 ATS_COMPANIES["Bandwidth"] = {"platform": "greenhouse", "token": "bandwidth"}  # 35 postings, 0 intern
 ATS_COMPANIES["Block"] = {"platform": "greenhouse", "token": "block"}  # 193 postings, 2 intern
 ATS_COMPANIES["Calendly"] = {"platform": "greenhouse", "token": "calendly"}  # 12 postings, 0 intern
-ATS_COMPANIES["Cribl"] = {"platform": "greenhouse", "token": "cribl"}  # 66 postings, 2 intern
+# Cribl moved from Greenhouse ("cribl", 404 on every read by 2026-12) to Ashby: the
+# Ashby board "cribl" is titled "Cribl Jobs" and its 67 postings are Cribl's own
+# (verified 2026-12-18). Entry under "# --- ashby ---".
 ATS_COMPANIES["Faire"] = {"platform": "greenhouse", "token": "faire"}  # 67 postings, 1 intern
 ATS_COMPANIES["FanDuel"] = {"platform": "greenhouse", "token": "fanduel"}  # 96 postings, 2 intern
 ATS_COMPANIES["Fleetio"] = {"platform": "greenhouse", "token": "fleetio"}  # 17 postings, 0 intern
@@ -209,7 +211,10 @@ ATS_COMPANIES["Squarespace"] = {"platform": "greenhouse", "token": "squarespace"
 ATS_COMPANIES["Upstart"] = {"platform": "greenhouse", "token": "upstart"}  # 87 open postings at verification
 ATS_COMPANIES["Virtu"] = {"platform": "greenhouse", "token": "virtu"}  # 48 open postings at verification
 ATS_COMPANIES["Zscaler"] = {"platform": "greenhouse", "token": "zscaler"}  # 371 open postings at verification
-ATS_COMPANIES["xAI"] = {"platform": "greenhouse", "token": "xai"}  # 3 intern-titled rows already seen
+# xAI: retired 2026-12-18. Its Greenhouse board "xai" answers 404, no Ashby, Greenhouse
+# or Lever board exists under xai/x-ai/xaicorp, no xAI role is on the SpaceX board, and
+# x.ai/careers refuses automated clients (403), so no direct source could be confirmed
+# from first-party evidence. LinkedIn and the GitHub trackers still cover xAI.
 # --- lever ---
 ATS_COMPANIES["Palantir"] = {"platform": "lever", "token": "palantir"}  # 2 intern-titled rows already seen
 ATS_COMPANIES["Spotify"] = {"platform": "lever", "token": "spotify"}  # 86 open postings at verification
@@ -218,7 +223,12 @@ ATS_COMPANIES["Veeva"] = {"platform": "lever", "token": "veeva"}  # 873 open pos
 ATS_COMPANIES["Applied Intuition"] = {"platform": "ashby", "token": "applied"}  # 326 open postings at verification
 ATS_COMPANIES["Cognition"] = {"platform": "ashby", "token": "cognition"}  # 107 open postings at verification
 ATS_COMPANIES["Cohere"] = {"platform": "ashby", "token": "cohere"}  # 118 open postings at verification
-ATS_COMPANIES["Cursor (Anysphere)"] = {"platform": "ashby", "token": "cursor"}  # 120 open postings at verification
+# Cursor (Anysphere): retired 2026-12-18. The Ashby board "cursor" answers 404 (also
+# "anysphere" on Ashby, Greenhouse and Lever). cursor.com/careers answers but lists "No
+# open positions at this time" under a "Cursor is now Grok Build" banner, with no
+# hiring-system link: a valid page with zero openings and no board to read.
+ATS_COMPANIES["Cribl"] = {"platform": "ashby", "token": "cribl"}  # 67 postings, 0 intern (2026-12-18)
+ATS_COMPANIES["DriveWealth"] = {"platform": "ashby", "token": "drivewealth"}  # 28 / 0 (2026-12-18); linked from drivewealth.com/company/careers
 ATS_COMPANIES["Rivian"] = {"platform": "ashby", "token": "rivianvw.tech"}  # 12 intern-titled rows already seen
 ATS_COMPANIES["Strava"] = {"platform": "ashby", "token": "strava"}  # 27 open postings at verification
 # --- smartrecruiters ---
@@ -272,7 +282,8 @@ ATS_COMPANIES["NBCUniversal"] = {"platform": "smartrecruiters", "token": "nbcuni
 ATS_COMPANIES["1Password"] = {"platform": "ashby", "token": "1password"}  # 76 / 0
 ATS_COMPANIES["Amplify"] = {"platform": "ashby", "token": "amplify"}  # 33 / 13
 ATS_COMPANIES["Inversion Space"] = {"platform": "greenhouse", "token": "inversionspace"}  # 65 / 7
-ATS_COMPANIES["DriveWealth"] = {"platform": "greenhouse", "token": "drivewealth"}  # 25 / 3
+# DriveWealth moved from Greenhouse ("drivewealth", 404) to Ashby: its careers page
+# links jobs.ashbyhq.com/drivewealth. Entry under "# --- ashby ---".
 ATS_COMPANIES["Lightmatter"] = {"platform": "greenhouse", "token": "lightmatter"}  # 71 / 14
 ATS_COMPANIES["Zoox"] = {"platform": "lever", "token": "zoox"}  # 242 / 17
 ATS_COMPANIES["Muon Space"] = {"platform": "greenhouse", "token": "muonspace"}  # 141 / 16
@@ -324,4 +335,5 @@ ATS_COMPANIES["Boston Scientific"] = {"platform": "eightfold", "token": "bostons
 
 # Guard against a silently-truncated edit. Must stay at the END of the file:
 # the previous assertion sat above later additions and validated a stale count.
-assert len(ATS_COMPANIES) == 211, f"expected 211 companies, got {len(ATS_COMPANIES)}"
+# 209 since 2026-12-18: xAI and Cursor retired (no confirmable direct source; see their notes).
+assert len(ATS_COMPANIES) == 209, f"expected 209 companies, got {len(ATS_COMPANIES)}"

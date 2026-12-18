@@ -330,6 +330,8 @@ def get_state(key):
 cs.get_state, cs.set_state, cs.find_unknown_candidates = get_state, set_state, fake_unknown
 cs.read_state = read_state
 aw.get_state, aw.set_state, aw.read_state = get_state, set_state, read_state
+# The watcher records failing boards in bot_state each pass (ats_watch.report_board_failures).
+w.read_state, w.set_state = read_state, set_state
 aw.clear_state = cs.clear_state = lambda key: STATE.pop(key, None)
 aw.get_client = _Query
 aw.classify = main.classify = fake_classify
