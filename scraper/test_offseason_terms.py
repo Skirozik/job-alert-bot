@@ -121,5 +121,17 @@ job = run(None)
 check("no fetched description: description stays None", stored and stored[0]["description"] is None)
 check("and terms are still stored", stored and stored[0]["terms"] == "Spring 2027, Summer 2027")
 
+print("\n-- a tracker row outside the US stays rejected --")
+for loc in ["Toronto, ON, Canada", "London, UK", "Peterborough, UK", "Lincoln, UKHuntingdon, UK"]:
+    j = {"id": "gh:t", "location": loc}
+    out = classifier._never_skip_github_sourced(
+        j, classifier._apply_non_us_override(j, {"tier": "INELIGIBLE", "reason": "outside the US"}))
+    check(f"model rejected {loc!r}: stays INELIGIBLE", out["tier"] == "INELIGIBLE", out["tier"])
+for loc in ["Boston, MA", "Remote in USA", "London, KY", "New York, NY / London, UK"]:
+    j = {"id": "gh:t", "location": loc}
+    out = classifier._never_skip_github_sourced(
+        j, classifier._apply_non_us_override(j, {"tier": "INELIGIBLE", "reason": "judgment call"}))
+    check(f"US place {loc!r}: still resurrected to APPLY_CAVEAT", out["tier"] == "APPLY_CAVEAT", out["tier"])
+
 print(f"\n{_pass} passed, {_fail} failed")
 sys.exit(1 if _fail else 0)

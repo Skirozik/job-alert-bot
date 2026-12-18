@@ -1124,6 +1124,9 @@ _FOREIGN_RE = re.compile(
     r"switzerland|austria|greece|turkey|israel|egypt|nigeria|kenya|south africa|uae|qatar|"
     r"saudi|singapore|malaysia|thailand|vietnam|philippines|indonesia|japan|korea|china|"
     r"hong kong|taiwan|australia|new zealand|brazil|argentina|chile|colombia|peru|mexico)\b"
+    # "Peterborough, UK": trackers write the country as UK, and most UK towns are
+    # not in the city list below. A US state code exempts first, as for every entry.
+    r"|\bUK\b"
     r"|\b(?:london|manchester|edinburgh|dublin|cambridge|oxford|bristol|leeds|glasgow|"
     r"toronto|vancouver|montreal|ottawa|calgary|waterloo|"
     r"bengaluru|bangalore|hyderabad|mumbai|delhi|pune|chennai|noida|gurgaon|indore|kolkata|"
@@ -1137,8 +1140,15 @@ _FOREIGN_RE = re.compile(
 
 def _apply_non_us_override(job: dict, result: dict) -> dict:
     """Force INELIGIBLE when the posting's location is outside the US and no US
-    option is offered. ANY US signal exempts the posting."""
-    if result.get("tier") not in ("APPLY", "APPLY_CAVEAT"):
+    option is offered. ANY US signal exempts the posting.
+
+    Also runs on a row the model already rejected, to mark the rejection as
+    hard. Without the mark, _never_skip_github_sourced turned a tracker row the
+    model had rightly rejected for being in Toronto or London back into
+    APPLY_CAVEAT (29 of 84 off-season rows on 2026-12-18)."""
+    if result.get("tier") not in ("APPLY", "APPLY_CAVEAT", "INELIGIBLE"):
+        return result
+    if result.get("tier") == "INELIGIBLE" and result.get("hard_ineligible"):
         return result
     loc = job.get("location") or ""
     if not loc:
