@@ -6,49 +6,64 @@ import type { Job } from '@/types/job'
  * NOT a gold star. The owner chose (2026-12-17) to have these pushed at the
  * star's priority and badged here, without the apply agent running on them.
  *
+ * Only the role's START counts: a graduation date naming the term ("Spring
+ * 2027 graduates"), the Spring framework family ("Spring Boot") and a day of
+ * the month ("January 27") are not starts. A season may be written "Spring 27";
+ * a month needs 2027 or '27.
+ *
  * The list rows carry no description, so the table badge reads the title and
- * the tracker's `terms` only. A start stated only in the description still
- * reaches the phone (the scraper has the description when it pushes). */
+ * the tracker's `terms`. A start stated only in the description still reaches
+ * the phone (the scraper has the description when it pushes). */
 
 export type PreferredStart = 'spring' | 'january'
 
-const YEAR = String.raw`(?:20|'|’)?27`
-const OLD_YEAR = /(?:20|'|’)2[0-6]\b/i
-const YEAR_RE = new RegExp(YEAR + String.raw`\b`, 'i')
+const SPRING_TECH = /\bspring[\s-]*(?:boot|framework|cloud|mvc|batch|security|data|integration|webflux|ai|jpa|kafka|shell|native|tool\s*suite|sts)\b/gi
 
-const SPRING_WORD = /\bspring\b/i
-const JANUARY_WORD = /\bjan(?:uary)?\b/i
-const FALL_WORD = /\b(?:fall|autumn)\b/i
+const SEASON = /\bspring\b(?:\s*,?\s*((?:20|'|’)?\d\d)\b)?/gi
+const MONTH = /\bjan(?:uary)?\b\.?(?:\s*,?\s*((?:20\d\d|['’]\d\d))\b)?/gi
+const YEAR_OK = /^(?:20|'|’)?27$/
 
-const SPRING_TERM = new RegExp(String.raw`\bspring\s*` + YEAR + String.raw`\b`, 'i')
-const JANUARY_TERM = new RegExp(String.raw`\bjan(?:uary)?\.?\s*` + YEAR + String.raw`\b`, 'i')
+const GRAD_BEFORE = /(?:graduat\w*|\bgrads?\b|class of|degree|commencement|complet\w+ (?:your |their |a |the )?(?:degree|studies))[^.;,\n]{0,40}$/i
+const GRAD_AFTER = /^\W{0,3}(?:grad\w*|class\b|degree|commencement)/i
 
 const TIMING_WORD = /\b(?:start|starts|starting|begin|begins|beginning|terms?|semesters?|sessions?|cohorts?|interns?|internships?|co-?ops?|programs?|programmes?)\b/i
 const SENTENCE = /(?<=[.!?])\s+|\n+/
+const FALL_WORD = /\b(?:fall|autumn)\b/i
+const ANY_YEAR = /(?:20|'|’)(\d\d)\b/g
 
-function fromTitle(title: string): PreferredStart | null {
-  if (!title || FALL_WORD.test(title)) return null
-  const hasOldYear = OLD_YEAR.test(title) && !YEAR_RE.test(title)
-  if (JANUARY_TERM.test(title)) return 'january'
-  if (SPRING_TERM.test(title)) return 'spring'
-  if (SPRING_WORD.test(title) && !hasOldYear) return 'spring'
-  if (JANUARY_WORD.test(title) && /\bstart/i.test(title) && !hasOldYear) return 'january'
+function mentions(raw: string, needYear: boolean): PreferredStart | null {
+  const text = raw.replace(SPRING_TECH, ' ')
+  const otherYear = [...text.matchAll(ANY_YEAR)].some((m) => m[1] !== '27')
+  const kinds: [PreferredStart, RegExp][] = [['january', MONTH], ['spring', SEASON]]
+  for (const [kind, pattern] of kinds) {
+    for (const m of text.matchAll(pattern)) {
+      const year = m[1]
+      if (year !== undefined && !YEAR_OK.test(year)) continue
+      if (year === undefined && (needYear || otherYear)) continue
+      if (kind === 'january' && year === undefined && !/\bstart/i.test(text)) continue
+      const start = m.index ?? 0
+      if (GRAD_BEFORE.test(text.slice(0, start)) || GRAD_AFTER.test(text.slice(start + m[0].length))) continue
+      return kind
+    }
+  }
   return null
 }
 
+function fromTitle(title: string): PreferredStart | null {
+  if (!title || FALL_WORD.test(title)) return null
+  return mentions(title, false)
+}
+
 function fromTerms(terms: string): PreferredStart | null {
-  if (!terms) return null
-  if (JANUARY_TERM.test(terms)) return 'january'
-  if (SPRING_TERM.test(terms)) return 'spring'
-  return null
+  return terms ? mentions(terms, true) : null
 }
 
 function fromDescription(description: string): PreferredStart | null {
   if (!description) return null
   for (const sentence of description.split(SENTENCE)) {
     if (!TIMING_WORD.test(sentence)) continue
-    if (JANUARY_TERM.test(sentence)) return 'january'
-    if (SPRING_TERM.test(sentence)) return 'spring'
+    const found = mentions(sentence, true)
+    if (found) return found
   }
   return null
 }
