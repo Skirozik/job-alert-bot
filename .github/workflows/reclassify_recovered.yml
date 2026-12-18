@@ -52,6 +52,9 @@ jobs:
             echo "::error::CANDIDATE_PROFILE_MD secret is empty or unset"
             exit 1
           }
+          # A fingerprint, never the text (this repository is public): lets the owner
+          # check which local copy of the profile is the one production uses.
+          echo "Profile fingerprint: sha256 $(sha256sum Candidate_Profile_and_Filters.md | cut -c1-64), $(wc -c < Candidate_Profile_and_Filters.md) bytes"
 
       - name: Reclassify
         working-directory: scraper
