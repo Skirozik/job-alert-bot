@@ -72,7 +72,8 @@ def judge(row: dict) -> dict | None:
 def decide(row: dict, result: dict, window_start: datetime, releasing: bool) -> str:
     """'write', or 'hold' for a row the agent could newly apply to."""
     before = gold_star.is_starred(row)
-    after = gold_star.is_starred({**row, "tier": result.get("tier"),
+    # The new verdict's own reason: the trading-firm star reads it (gold_star.py).
+    after = gold_star.is_starred({**row, "tier": result.get("tier"), "reason": result.get("reason", ""),
                                   "suggested_resume": result.get("suggested_resume") or row.get("suggested_resume"),
                                   "salary": row.get("salary") or result.get("salary")})
     found = datetime.fromisoformat(str(row["found_at"]).replace("Z", "+00:00"))
@@ -114,7 +115,7 @@ def run(mode: str, limit: int, release_ids=None) -> None:
             continue
         new_tier = result["tier"]
         star_before = gold_star.is_starred(r)
-        star_after = gold_star.is_starred({**r, "tier": new_tier,
+        star_after = gold_star.is_starred({**r, "tier": new_tier, "reason": result.get("reason", ""),
                                            "suggested_resume": result.get("suggested_resume") or r.get("suggested_resume")})
         tally["changed" if new_tier != r["tier"] else "unchanged"] += 1
         tally["to_apply"] += int(new_tier == "APPLY" and r["tier"] != "APPLY")

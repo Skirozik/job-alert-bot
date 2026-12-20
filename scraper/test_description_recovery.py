@@ -445,6 +445,11 @@ check("a new gold star found yesterday is held for the owner", RR.decide(star_ro
 check("...and written once the owner releases it", RR.decide(star_row, to_apply, window, True) == "write")
 check("a new gold star found before the window is written (the agent cannot pick it up)",
       RR.decide(dict(star_row, found_at=(NOW - timedelta(days=10)).isoformat()), to_apply, window, False) == "write")
+trading_row = dict(star_row, company="Akuna Capital", title="Software Engineer Intern - C++, Summer 2027",
+                   tier="INELIGIBLE", reason="Graduation window misread")
+check("a trading-firm caveat that the new reason stars is held (the new reason decides)",
+      RR.decide(trading_row, {"tier": "APPLY_CAVEAT", "reason": "Strong C++ systems work, but no game projects",
+                              "suggested_resume": "General"}, window, False) == "hold")
 check("a saved row is written (the agent takes only 'new' rows)",
       RR.decide(dict(star_row, status="saved"), to_apply, window, False) == "write")
 check("an APPLY that is not a star is written", RR.decide(dict(star_row, company="Obscure Widgets"),

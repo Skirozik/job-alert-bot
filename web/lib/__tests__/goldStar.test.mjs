@@ -45,7 +45,7 @@ check('the fixture has cases', rules.cases.length > 0)
 for (const c of rules.cases) {
   const job = {
     company: c.company, title: c.title, salary: c.salary,
-    is_easy_apply: c.is_easy_apply, suggested_resume: c.suggested_resume, tier: c.tier,
+    is_easy_apply: c.is_easy_apply, suggested_resume: c.suggested_resume, tier: c.tier, reason: c.reason ?? null,
   }
   const got = starReasons(job)
   check(c.name, JSON.stringify(got) === JSON.stringify(c.expected),

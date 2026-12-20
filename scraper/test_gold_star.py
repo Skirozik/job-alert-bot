@@ -45,7 +45,7 @@ for c in cases:
     job = {
         "company": c["company"], "title": c["title"], "salary": c["salary"],
         "is_easy_apply": c["is_easy_apply"], "suggested_resume": c["suggested_resume"],
-        "tier": c["tier"],
+        "tier": c["tier"], "reason": c.get("reason"),
     }
     got = gs.star_reasons(job)
     check(c["name"], got == c["expected"], f"expected {c['expected']}, got {got}")
@@ -241,6 +241,32 @@ check("gold_star.py matches every number in the corpus", not _wrong,
       f"{len(_wrong)} of {len(corpus)} differ. If the change was deliberate, "
       f"regenerate with dump_salary_corpus.py and READ the diff:\n        "
       + "\n        ".join(f"{a!r}  corpus {b}  gold_star {c}" for a, b, c in _wrong[:10]))
+
+# Final automation review, 2026-12-18: a star alone is not permission to apply unattended.
+print("\n-- auto_apply_ok: caveat stars notify; only purely technical caveats run unattended --")
+_t = {"company": "Akuna Capital", "title": "Software Engineer Intern", "tier": "APPLY_CAVEAT", "is_easy_apply": False}
+for _r, _star, _auto in [
+    ("Strong C++ + network programming, no systems/trading background", True, True),
+    ("C++-heavy trading systems; no game/graphics projects", True, True),
+    ("Strong C++ systems work, but no game projects or prior C++ depth", True, True),
+    ("C# .NET desktop (WinForms/WPF) required; no web/mobile overlap in stack", True, True),
+    ("Strong Python, must be pursuing an MBA", True, False),
+    ("C++ required, not eligible", True, False),
+    ("Strong C++; on-site 5 days in NYC", True, False),
+    ("Strong C++ systems work; candidate graduates Dec 2027", False, False),
+    ("Review: graduation requirement unclear (C++ heavy)", False, False),
+    ("", False, False),
+]:
+    _j = dict(_t, reason=_r)
+    check(f"trading caveat {_r!r}: star {_star}, auto {_auto}",
+          gs.is_starred(_j) == _star and gs.auto_apply_ok(_j) == _auto,
+          f"star {gs.is_starred(_j)}, auto {gs.auto_apply_ok(_j)}")
+check("an ordinary starred APPLY still runs unattended",
+      gs.auto_apply_ok(dict(_t, tier="APPLY", reason="")) and gs.is_starred(dict(_t, tier="APPLY")))
+check("an unstarred APPLY never runs unattended",
+      not gs.auto_apply_ok({"company": "Nobody LLC", "title": "Software Engineer Intern", "tier": "APPLY"}))
+check("Easy Apply never runs unattended", not gs.auto_apply_ok(dict(_t, tier="APPLY", is_easy_apply=True)))
+check("INELIGIBLE never runs unattended", not gs.auto_apply_ok(dict(_t, tier="INELIGIBLE", reason="Rust")))
 
 print(f"\n{_ran - _fails} passed, {_fails} failed")
 sys.exit(1 if _fails else 0)

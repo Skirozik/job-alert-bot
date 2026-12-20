@@ -82,6 +82,45 @@
     "Booking", "LinkedIn", "Bloomberg"
   ],
 
+  "trading": {
+    "_comment": [
+      "Zach, 2026-12-18: every software job at a trading firm is a gold star, a caveat included.",
+      "A row stars on this rule when ALL of these hold:",
+      "  - the company, normalised exactly as for `companies`, equals one of `firms` (an exact",
+      "    name match, so 'Virtu' never matches 'Virtusa' and 'Citadel' never matches a credit union);",
+      "  - the title matches `engineering_title` and not `excluded_title` (quant researchers,",
+      "    traders, analysts, scientists and hardware/FPGA roles are not software jobs);",
+      "  - 'The Citadel' (the military college) is never a trading firm; bare 'Millennium' is not listed",
+      "    (Millennium Management is).",
+      "  - tier is APPLY, or APPLY_CAVEAT whose reason matches `allowed_caveat` (a skills, stack or domain",
+      "    reservation) AND does not match `blocking_caveat`. Fail closed: a caveat that says neither",
+      "    (or has no reason) never stars (independent review, 2026-12-18).",
+      "    A blocking caveat is one about eligibility (graduation, degree, clearance, citizenship,",
+      "    a location abroad, unpaid, full-time), an ML-research reading (excluded everywhere in the profile),",
+      "    or a verdict a deterministic rule rewrote",
+      "    ('Overridden: ...', 'Review: ...', 'Graduation window ...'): the apply agent must not",
+      "    auto-apply to a job he may not be able to take.",
+      "Easy Apply never stars, same as every other signal. Regexes are matched case-insensitively",
+      "by both implementations; keep them to syntax Python and JavaScript share."
+    ],
+    "firms": [
+      "Jane Street", "Citadel", "Citadel Securities", "Two Sigma", "Two Sigma Investments", "Jump Trading",
+      "Hudson River Trading", "DE Shaw", "D. E. Shaw", "D. E. Shaw & Co.", "Optiver", "Optiver US",
+      "IMC Trading", "Susquehanna", "Susquehanna International Group", "Akuna Capital", "Akuna",
+      "Belvedere Trading", "DRW", "Old Mission", "Old Mission Capital", "Five Rings", "Five Rings Capital",
+      "Chicago Trading Company", "Tower Research Capital", "Tower Research", "Virtu", "Virtu Financial",
+      "XTX Markets", "Radix Trading", "Headlands Technologies", "Flow Traders", "Squarepoint",
+      "Squarepoint Capital", "PDT Partners", "Wolverine Trading", "PEAK6", "PEAK6 Investments",
+      "Geneva Trading", "Maven Securities", "Quantlab", "Voleon", "WorldQuant", "Point72",
+      "Millennium Management", "Bridgewater", "Bridgewater Associates", "Balyasny",
+      "Balyasny Asset Management", "Susquehanna International Group (SIG)"
+    ],
+    "engineering_title": "\\b(software|developer|develop|engineer|engineering|swe|sde|programmer|programming|full[- ]?stack|front[- ]?end|back[- ]?end|infrastructure|platform|systems|sre|site reliability|devops|automation|performance|ui|web|technology|tech)\\b",
+    "excluded_title": "\\b(researcher|research analyst|research intern|trader|traders|trading analyst|analyst|scientist|strategist|hardware|fpga|asic|rtl|verification|electrical|mechanical|civil|chemical|accounting|legal|recruiting|marketing|sales|audit|operations analyst|it support|help ?desk|service desk|desktop support)\\b|\\bquant(itative)?\\s+(research|trad|strateg|analys)|\\bproduct manager\\b|\\bproduct management\\b|\\bdesigner\\b|\\bux\\b|\\brisk\\b|\\bcompliance\\b",
+    "blocking_caveat": "^\\s*(overridden|review|graduation window|classified on title|pre-filtered)|graduat|\\bgrads?\\b|class of|clearance|citizen|sponsor|right to work|work authori|work permit|visa|master|ph\\.?d|doctoral|\\bdegree|enrolled|enrollment|school|unpaid|full[- ]?time|\\d+\\+?\\s*(years|yrs)|years of|non-us|outside the u|not in the u|\\blocat(ed|ion)\\b|\\bbased in\\b|\\boffice\\b|amsterdam|london|hong kong|singapore|sydney|toronto|montreal|canada|\\buk\\b|united kingdom|europe|netherlands|ireland|dublin|india|china|shanghai|australia|sophomore|freshm[ae]n|first[- ]year|second[- ]year|rising junior|co-?op|\\b(fall|winter|spring|summer) 20\\d\\d|\\bterm\\b|in classes|unavailable|availability|not a software|not software|ml research|research role|deep learning research|model training|^\\s*posting excludes|\\bms\\b|\\bm\\.s\\.|\\bbs/ms\\b|graduate students|\\bjuniors?\\b|\\bsophomores?\\b|penultimate|returning|return intern|current intern|ts/sci|secret|\\bgpa\\b|no description|limited (stack )?detail|title[- ]level|no specific|not (a |core )?swe\\b|isn't a software|not an? (engineering|software)|quant(itative)?/trading role|quant(itative)? role|trading role|excludes|out of scope|outside (the )?(candidate'?s )?target|research internship|machine learning research|\\bml research|paris|france|germany|berlin|munich|frankfurt|switzerland|zurich|japan|tokyo|korea|seoul|abroad|overseas|must finish|finish(es)? studies|by may 2027|\\bbefore (may|june|december) 20|rules? out|\\bavoid|\\bskip\\b|poor fit|not recommended|not a fit|\\bmismatch|title[- ]only|no (jd|job description)|without (a |the )?(jd|description)|\\bonly\\b|\\bwomen\\b|\\bcanadian\\b|\\bindian\\b|\\beuropean\\b|\\bbritish\\b|bengaluru|bangalore|mumbai|hyderabad|pune|delhi|chennai|vancouver|calgary|mexico|brazil|singapore|\\bcumulative\\b|'\\d\\d\\b|partner (universit|school)|\\bseat\\b|analyst|not engineering|research team|\\bresearch\\b|pretraining|pre-training|\\buniversit(y|ies)\\b",
+    "allowed_caveat": "c\\+\\+|c#|\\.net\\b|\\bjava\\b|\\brust\\b|\\bgolang\\b|\\bgo\\b|\\bkotlin\\b|\\bscala\\b|\\bocaml\\b|\\bhaskell\\b|\\bpython\\b|\\btypescript\\b|\\bjavascript\\b|\\bsql\\b|\\blinux\\b|\\blanguages?\\b|\\bstack\\b|\\bframeworks?\\b|\\bsystems\\b|low[- ]latency|\\blatency\\b|\\bperformance\\b|\\bhft\\b|high[- ]frequency|network(ing)? programming|\\bdesktop\\b|\\bwinforms\\b|\\bwpf\\b|\\bembedded\\b|\\bkernel\\b|\\btrading systems\\b|\\bno (prior|game|graphics|web|mobile|trading|systems|hft|production)\\b|\\boverlap\\b|-heavy\\b"
+  },
+
   "cases": [
     {
       "name": "a listed company stars on the company signal",
@@ -329,6 +368,426 @@
       "company": "Obscure Widgets", "title": "Software Engineer Intern",
       "salary": "$45,000/yr", "is_easy_apply": false, "tier": "APPLY",
       "suggested_resume": "General", "expected": []
+    },
+    {
+      "name": "trading firm: software APPLY stars on company and trading",
+      "company": "Jane Street", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY", "suggested_resume": "General",
+      "reason": null,
+      "expected": ["company", "trading"]
+    },
+    {
+      "name": "trading firm: a skills caveat still stars",
+      "company": "Akuna Capital", "title": "Software Engineer Intern - C++, Summer 2027",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Strong C++ systems work, but no game projects or prior C++ depth",
+      "expected": ["trading"]
+    },
+    {
+      "name": "trading firm not on the company list: caveat stars on trading",
+      "company": "Tower Research Capital", "title": "Software Engineer Intern (Summer 2027)",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "C++-heavy low-latency systems",
+      "expected": ["trading"]
+    },
+    {
+      "name": "trading firm: an automation role stars",
+      "company": "Optiver", "title": "Trading Automation and Operations Intern (Summer 2027)",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Trading-floor tools; Python named",
+      "expected": ["trading"]
+    },
+    {
+      "name": "trading firm: a graduation caveat never stars",
+      "company": "Two Sigma", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Graduation window 05/2027 misses Dec 2027 by 7 months",
+      "expected": []
+    },
+    {
+      "name": "trading firm: an override-rewritten verdict never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Overridden: posting's graduation window (05/2028 or later) includes May 2028, your semester-off date; verify other requirements",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a degree caveat never stars",
+      "company": "IMC Trading", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Prefers Master's students",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a quant researcher is not a software job",
+      "company": "Jane Street", "title": "Quantitative Researcher Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Math-heavy role",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a trader is not a software job",
+      "company": "Optiver", "title": "Quantitative Trader Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Trading role",
+      "expected": []
+    },
+    {
+      "name": "trading firm: an FPGA engineer is hardware",
+      "company": "Hudson River Trading", "title": "FPGA Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Verilog required",
+      "expected": []
+    },
+    {
+      "name": "trading firm: INELIGIBLE never stars",
+      "company": "Two Sigma", "title": "Software Engineering Internship - NYC 2027",
+      "salary": null, "is_easy_apply": false, "tier": "INELIGIBLE", "suggested_resume": "General",
+      "reason": "Quant/trading firm",
+      "expected": []
+    },
+    {
+      "name": "trading firm: Easy Apply never stars",
+      "company": "Jump Trading", "title": "Campus Software Engineer (Intern)",
+      "salary": null, "is_easy_apply": true, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "'Virtu' does not match 'Virtusa'",
+      "company": "Virtusa", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Java-heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a caveat with no reason fetched fails closed",
+      "company": "Akuna Capital", "title": "Software Engineer Intern - Python, Summer 2027",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": null,
+      "expected": []
+    },
+    {
+      "name": "trading firm: an ML-research caveat never stars",
+      "company": "IMC Trading", "title": "Machine Learning Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "AI",
+      "reason": "ML research role: training and deploying large-scale models",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a title-only verdict never stars",
+      "company": "Two Sigma", "title": "Software Engineering Intern - Summer 2027",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Classified on title only — no description available",
+      "expected": []
+    },
+    {
+      "name": "trading firm: an experience requirement never stars",
+      "company": "PDT Partners", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Requires 3+ years of professional experience",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a 'not software' reading never stars",
+      "company": "PDT Partners", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Quant/trading firm; not a software engineering internship despite the title",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a co-op term caveat never stars",
+      "company": "Akuna Capital", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Fall 2027 co-op only; candidate is in classes that term",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a right-to-work caveat never stars",
+      "company": "Optiver", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Requires the right to work in the Netherlands",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a foreign office caveat never stars",
+      "company": "Jump Trading", "title": "Campus Software Engineer (Intern)",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Role based in Hong Kong office",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a class-standing caveat never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Open to sophomores only",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a caveat that names no skill never stars (fail closed)",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Interesting team",
+      "expected": []
+    },
+    {
+      "name": "trading firm: an empty reason never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "",
+      "expected": []
+    },
+    {
+      "name": "trading firm: 'Quantitative Research Intern - Platform' is research",
+      "company": "Jane Street", "title": "Quantitative Research Intern - Platform",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm: 'Quant Trading Intern - Tech' is trading",
+      "company": "Optiver", "title": "Quant Trading Intern - Tech",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Python heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a mechanical engineer is not software",
+      "company": "Jump Trading", "title": "Mechanical Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Strong CAD",
+      "expected": []
+    },
+    {
+      "name": "trading firm: an IT support engineer is not software",
+      "company": "Citadel", "title": "IT Support Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Strong Linux",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a quantitative developer is software",
+      "company": "Point72", "title": "Quantitative Developer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Strong C++ and Python, no trading systems background",
+      "expected": ["trading"]
+    },
+    {
+      "name": "trading firm: 'MS students only; strong C++' never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "MS students only; strong C++ systems",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a juniors-only caveat never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Open to juniors only (penultimate year); C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm: an ML research caveat never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Machine learning research internship; PyTorch and Python",
+      "expected": []
+    },
+    {
+      "name": "trading firm: 'not SWE' never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Quant/trading role; not SWE; Python scripting",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a clearance caveat never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "TS/SCI required; strong C++",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a GPA bar never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "GPA 3.8+ required; strong C++",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a foreign city never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Role sits in Paris; strong C++",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a returning-intern caveat never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Strong C++; must be a returning intern",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a finish-by caveat never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Must finish studies by May 2027; strong Python",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a no-description verdict never stars",
+      "company": "Belvedere Trading", "title": "Software Engineer Intern - Summer 2027",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "HFT/proprietary trading firm; strong systems/performance focus, limited stack detail",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a 'profile excludes' rejection never stars",
+      "company": "The Voleon Group", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Quant/HFT hedge fund; candidate profile excludes this sector.",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a graduation miss the classifier wrote never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Graduation window 2029 misses Dec 2027 by 13 months; C++-heavy low-latency systems",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a posting that excludes both dates never stars",
+      "company": "Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Posting excludes graduates in Dec 2027 and May 2028; C++-heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a product manager is not software",
+      "company": "Citadel", "title": "Product Manager Intern - Trading Platform",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Python heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm: a designer is not software",
+      "company": "Citadel", "title": "UI/UX Designer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Python heavy",
+      "expected": []
+    },
+    {
+      "name": "'The Citadel' (the college) is not a trading firm",
+      "company": "The Citadel", "title": "Software Engineering Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "C++-heavy low-latency systems",
+      "expected": []
+    },
+    {
+      "name": "'Susquehanna International Group (SIG)' is SIG",
+      "company": "Susquehanna International Group (SIG)", "title": "Software Developer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "C++-heavy low-latency systems",
+      "expected": ["trading"]
+    },
+    {
+      "name": "trading firm (third review): never stars: Quant/HFT firm; the candidate's profile rules out ",
+      "company": "Jane Street", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Quant/HFT firm; the candidate's profile rules out this sector. OCaml stack.",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: On the avoid list; strong C++",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "On the avoid list; strong C++",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Poor fit; Python stack",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Poor fit; Python stack",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Title-only verdict; C++ heavy",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Title-only verdict; C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: No JD provided; C++ heavy",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "No JD provided; C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Canadian students only; C++ heavy",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Canadian students only; C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Open only to women; Python stack",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Open only to women; Python stack",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Bengaluru office; C++ heavy",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Bengaluru office; C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Requires 3.8 cumulative; C++ heavy",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Requires 3.8 cumulative; C++ heavy",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Summer '28 grads; Python stack",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Summer '28 grads; Python stack",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Partner universities only; Python stack",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Partner universities only; Python stack",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Data-analyst seat, not engineering; Python stack",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Data-analyst seat, not engineering; Python stack",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: Quant Research team; Python stack",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "Quant Research team; Python stack",
+      "expected": []
+    },
+    {
+      "name": "trading firm (third review): never stars: LLM pretraining research; Python stack",
+      "company": "Citadel", "title": "Software Engineer Intern",
+      "salary": null, "is_easy_apply": false, "tier": "APPLY_CAVEAT", "suggested_resume": "General",
+      "reason": "LLM pretraining research; Python stack",
+      "expected": []
     }
   ]
 }

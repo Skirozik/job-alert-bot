@@ -994,56 +994,161 @@ _OTHER_HARD_BLOCK_RE = re.compile(
     r"clearance|master'?s|\bms\b|ph\.?d|doctoral|graduate[- ](?:level|student|program|degree)"
     r"|\bmajor\b|full[- ]time|unpaid|not an internship|new grad|enrolled at|school[- ]specific"
     r"|not (?:a |an )?software|non-software"
-    # Class-year rules ("junior status", "Class of 2029", "high school
+    # Academic-stage rules ("junior status", "first-year", "high school
     # students") are not date windows; this override cannot judge them.
-    r"|freshm[ae]n|sophomore|junior (?:status|year)|high school|class of\b|first[- ]year|second[- ]year",
+    # "Class of 2029" is a graduation year and is judged like any window.
+    r"|freshm[ae]n|sophomore|junior (?:status|year)|high school|first[- ]year|second[- ]year",
     re.IGNORECASE)
 _GRAD_REASON_RE = re.compile(r"graduat", re.IGNORECASE)
 
+# The candidate graduates December 2027. A posting whose own window misses that
+# by six months or less (counted inclusively: a window opening June 2028 misses
+# by 6) is a near miss. Employers bend these, and the tool schema already tells
+# the model such a window is APPLY_CAVEAT, never INELIGIBLE. The parser never
+# makes a new rejection: a clear miss of more than six months only keeps a
+# rejection the model already made, and turns an APPLY into APPLY_CAVEAT so the
+# row stays visible but is not starred or applied to automatically.
+_GRAD_NEAR_MISS_MONTHS = 6
+
+# Exact eligibility is checked before the tolerance: December 2027 first, then his
+# alternative May 2028 (a semester off for an internship). Zach, 2026-12-18: the
+# alternative needs no confirmation, so a posting May 2028 satisfies is simply
+# eligible. The résumé builder makes the same check and prints May 2028 for it;
+# the near-miss tolerance never implies a different date.
+
+# A reason about the graduation date, and reasons a deterministic rule wrote
+# (those are never lifted: the model's own judgment was replaced).
+_GRAD_TOPIC_RE = re.compile(r"graduat|\bgrads?\b|grad(?:uation)?\s+(?:date|year|term)", re.IGNORECASE)
+_RULE_WRITTEN_RE = re.compile(r"^\s*(?:overridden|review|graduation window|classified on title|pre-filtered)",
+                              re.IGNORECASE)
+# A caveat is "about the graduation date only" when every word of its reason is a graduation word, a date
+# word, or his own date restated: "asks Spring 2028 grads; you finish Dec 2027". Anything else ("unpaid",
+# "rising juniors only", "Rust required", "on-site 5 days in NYC", "MBA") keeps the caveat.
+_GRAD_ONLY_WORDS = set("""
+asks ask requires require required expects expect prefers prefer wants needs targets seeks seeking looking for
+expected anticipated graduation graduating graduate graduates graduated grads grad date dates year years window
+of in between and or to through thru later earlier beyond after before by no than on must be is are a an the
+posting posting's postings requirement requirements you you're your finish finishes candidate candidates he
+edge case grads' class
+jan january feb february mar march apr april may jun june jul july aug august sep sept september oct october
+nov november dec december spring summer fall autumn winter
+""".split())
+
+
+def _graduation_only_reason(reason: str) -> bool:
+    words = re.findall(r"[a-z']+|\d+", (reason or "").lower())
+    if not words or not _GRAD_TOPIC_RE.search(reason or ""):
+        return False
+    for w in words:
+        if w in _GRAD_ONLY_WORDS:
+            continue
+        if w.isdigit() and (len(w) == 4 and 2020 <= int(w) <= 2035 or len(w) == 2):
+            continue
+        return False
+    return True
+
+
+def _grad_miss_text(window) -> str:
+    n = grad_window.months_outside(window)
+    return f"graduation window {window.describe()} misses Dec 2027 by {n} month{'s' if n != 1 else ''}"
+
+
+def _grad_evidence(job: dict):
+    """The posting's required windows, excluded windows, and which date they accept."""
+    desc = job.get("description") or ""
+    posted, excluded, permitted, groups = grad_window.requirements(desc)
+    # separate required sentences must all be met; the dates one sentence lists are alternatives
+    return desc, posted, excluded, grad_window.timeline(posted, excluded, permitted, groups)
+
 
 def _apply_grad_window_override(job: dict, result: dict) -> dict:
-    """Undo a graduation-date rejection the posting does not support.
+    """Check a verdict against the graduation requirement the posting states.
 
-    The model reads a posting's graduation window and then compares it with the
-    candidate's December 2027 date itself, and it gets that backwards: of 14
-    graduation-date rejections in the 60 days to 2026-12-17, 8 were inside the
-    posting's own window ("December 2025 or later", "December 2027 - May 2028").
+    December 2027 is checked first, then the alternative May 2028; the six-month
+    tolerance applies only when neither fits. The posting's description is the
+    authority (grad_window reads it; sentences that only invite, redirect or state
+    a preference are not requirements, and "... are not eligible" sentences are
+    exclusions).
 
-    The posting's description is the authority. The model's reason is used only
-    to decide that this IS a graduation-date rejection (it cites a window) and
-    as a cross-check. grad_window does the date comparison.
+    APPLY: if the posting clearly shuts out both dates (one required window that
+    neither meets, or an exclusion covering both), APPLY_CAVEAT naming it, however
+    far the miss. No window, several different windows, a window either date meets,
+    or a graduation sentence that also names a standing he holds: APPLY stands.
 
-      - The posting states one window and December 2027 is in it, and the
-        reason cites the same window: APPLY_CAVEAT, "Overridden: ...".
-      - Every window the posting states leaves December 2027 out: the
-        rejection stands.
-      - No description, no window in it, two different windows, or a window
-        that differs from the one the reason cites: APPLY_CAVEAT,
-        "Review: graduation requirement unclear ...", so the row reaches the
-        user instead of being silently dropped or silently passed.
+    APPLY_CAVEAT: a caveat about the graduation date alone that the posting's one
+    stated window resolves (December 2027 or May 2028 fits) is lifted to APPLY. Any
+    other caveat, and any reason a deterministic rule wrote, is left alone.
 
-    Never raises a row to APPLY, and never touches a rejection that also names
-    another hard block, or one an earlier deterministic rule made.
+    INELIGIBLE on graduation alone (the model compares dates itself and gets it
+    backwards: of 14 graduation-date rejections in the 60 days to 2026-12-17, 8 were
+    inside the posting's own window):
+      - May 2028 is the first date that fits: APPLY_CAVEAT, "Overridden: ... includes
+        May 2028, your semester-off date".
+      - December 2027 fits one stated window the reason also cites: APPLY_CAVEAT,
+        "Overridden: ... includes December 2027".
+      - Neither fits: the rejection stands if the closest required window misses
+        December 2027 by more than six months (or an exclusion shuts both dates
+        out), and becomes APPLY_CAVEAT "(near miss)" if by six or less.
+      - Anything else (no window, two windows, a window the reason does not cite):
+        APPLY_CAVEAT, "Review: graduation requirement unclear ...".
+    A rejection whose reason names no readable date ("MBA internship") is left alone.
+
+    Never makes a rejection, and never touches a rejection that also names another
+    hard block (including class-year and academic-stage rules), or one an earlier
+    deterministic rule made.
     """
-    if result.get("tier") != "INELIGIBLE" or result.get("hard_ineligible"):
+    if result.get("hard_ineligible"):
+        return result
+    tier = result.get("tier")
+    if tier == "APPLY":
+        return _grad_window_apply_check(job, result)
+    if tier == "APPLY_CAVEAT":
+        return _grad_caveat_lift(job, result)
+    if tier != "INELIGIBLE":
         return result
     reason = result.get("reason") or ""
     if not _GRAD_REASON_RE.search(reason) or _OTHER_HARD_BLOCK_RE.search(reason):
         return result
     cited = grad_window.reason_window(reason)
     if cited is None:
+        # "MBA internship", "Requires earned bachelor's degree", "Recent college graduate requirement": the
+        # reason is about something other than a date window, so it is not this override's to judge
+        return result
+    _, posted, excluded, tl = _grad_evidence(job)
+
+    if tl == "alternative":
+        # name the window that needs May 2028 (December 2027 misses it), not one both dates meet
+        fit = (next((w for w in posted if grad_window.fits(w, grad_window.ALTERNATIVE_GRAD)
+                     and not grad_window.fits(w)), None)
+               or next((w for w in posted if grad_window.fits(w, grad_window.ALTERNATIVE_GRAD)), None))
+        where = f"graduation window ({fit.describe()})" if fit else "graduation requirement"
+        log.info("  Graduation-window alternative timeline: job %s, %s", job.get("id"), where)
+        result["tier"] = "APPLY_CAVEAT"
+        result["reason"] = (f"Overridden: posting's {where} includes May 2028, your semester-off date; "
+                            "verify other requirements")
         return result
 
-    posted = grad_window.description_windows(job.get("description") or "")
-    if posted and not any(grad_window.fits(w) for w in posted):
+    if tl == "neither":
+        if not posted or any(grad_window.fits(w) for w in posted):
+            return result        # an exclusion shuts both dates out: the rejection stands
+        closest = min(posted, key=grad_window.months_outside)
+        if grad_window.months_outside(closest) > _GRAD_NEAR_MISS_MONTHS:
+            return result
+        log.info("  Graduation-window near miss: job %s, posting says %s", job.get("id"), closest.describe())
+        result["tier"] = "APPLY_CAVEAT"
+        result["reason"] = f"Overridden: {_grad_miss_text(closest)} (near miss)"
         return result
 
-    if len(posted) == 1 and posted[0] == cited:
-        log.info("  Graduation-window override: job %s, posting says %s",
-                 job.get("id"), posted[0].describe())
+    # The posting lists separate dates ("graduating in 2027 or 2028") and the model's reason summarises them as
+    # one span ("January 2027 to December 2028"): the same evidence, as long as December 2027 is one of the dates.
+    listed = (len(posted) > 1 and all(w.earliest and w.latest for w in posted)
+              and cited == grad_window.Window(min(w.earliest for w in posted), max(w.latest for w in posted)))
+    if tl == "default" and ((len(posted) == 1 and posted[0] == cited) or listed):
+        shown = cited.describe() if listed else posted[0].describe()
+        log.info("  Graduation-window override: job %s, posting says %s", job.get("id"), shown)
         result["tier"] = "APPLY_CAVEAT"
         result["reason"] = (
-            f"Overridden: posting's graduation window ({posted[0].describe()}) includes "
+            f"Overridden: posting's graduation window ({shown}) includes "
             "December 2027; verify other requirements")
         return result
 
@@ -1056,6 +1161,71 @@ def _apply_grad_window_override(job: dict, result: dict) -> dict:
     log.info("  Graduation-window review: job %s, %s", job.get("id"), found)
     result["tier"] = "APPLY_CAVEAT"
     result["reason"] = f"Review: graduation requirement unclear ({found})"
+    return result
+
+
+def _grad_window_apply_check(job: dict, result: dict) -> dict:
+    """An APPLY whose posting clearly shuts out both of his graduation dates.
+
+    The model sometimes reads past the graduation line entirely (a posting asking
+    for "an expected graduation date between June 2028 and December 2028" can come
+    back APPLY and starred). Only clear evidence counts: one required window that
+    neither December 2027 nor May 2028 meets, or an exclusion covering both. None,
+    several different required windows, a window either date meets, or a graduation
+    sentence that also names a standing he holds ("rising senior") leaves APPLY as it
+    is. The result is APPLY_CAVEAT, never INELIGIBLE, whatever the size of the miss,
+    so the row stays visible and is not starred or applied to.
+    """
+    desc, posted, excluded, tl = _grad_evidence(job)
+    # "neither" already means no stated window fits either date, however many there are: clear evidence
+    if tl != "neither":
+        return result
+    # "will graduate in 2028 (rising senior)": the year misses, the standing fits.
+    if grad_window.names_candidate_stage(desc):
+        return result
+    if posted and not any(grad_window.fits(w) for w in posted):
+        text = _grad_miss_text(min(posted, key=grad_window.months_outside))
+        text = text[0].upper() + text[1:]
+    else:
+        text = "Posting excludes graduates in Dec 2027 and May 2028"   # blocked by gold_star like "Graduation window"
+    log.info("  Graduation-window check: job %s APPLY -> APPLY_CAVEAT (%s)", job.get("id"), text)
+    result["tier"] = "APPLY_CAVEAT"
+    result["reason"] = text
+    return result
+
+
+def _grad_caveat_lift(job: dict, result: dict) -> dict:
+    """A caveat about the graduation date alone, resolved by the posting's own window.
+
+    The tool schema tells the model a window within about six months of December
+    2027 is APPLY_CAVEAT, so a posting May 2028 satisfies usually comes back as a
+    caveat ("asks Spring 2028 grads; you finish Dec 2027"). Zach, 2026-12-18: May
+    2028 needs no confirmation, so when the posting states exactly one required
+    window and December 2027 or May 2028 fits it (and no exclusion covers that
+    date), the caveat is moot: APPLY. A caveat that also names another hard block,
+    names a class-year rule, or was written by a deterministic rule stays.
+    """
+    reason = result.get("reason") or ""
+    if _RULE_WRITTEN_RE.search(reason):
+        return result
+    desc, posted, excluded, tl = _grad_evidence(job)
+    if tl == "neither" and not grad_window.names_candidate_stage(desc):
+        # The posting clearly shuts out both dates: say so first, whatever the model's caveat was, so the
+        # row can never be starred for an automatic application (gold_star blocks "Graduation window ...").
+        miss = (_grad_miss_text(min(posted, key=grad_window.months_outside))
+                if posted and not any(grad_window.fits(w) for w in posted)
+                else "posting excludes graduates in Dec 2027 and May 2028")
+        result["reason"] = f"{miss[0].upper() + miss[1:]}; {reason}" if reason else miss[0].upper() + miss[1:]
+        return result
+    if not _graduation_only_reason(reason):
+        return result
+    if tl not in ("default", "alternative") or len(posted) != 1:
+        return result
+    date = "December 2027" if tl == "default" else "May 2028"
+    log.info("  Graduation caveat resolved: job %s, posting says %s, %s fits", job.get("id"),
+             posted[0].describe(), date)
+    result["tier"] = "APPLY"
+    result["reason"] = f"Graduation fits: posting's window {posted[0].describe()} includes {date}"
     return result
 
 
@@ -1232,4 +1402,10 @@ def _never_skip_github_sourced(job: dict, result: dict) -> dict:
         log.info("  gh: job %s stays SKIP — hard ineligibility, not a judgment call", job.get("id"))
         return result
     result["tier"] = "APPLY_CAVEAT"
+    # Marked as a rule's rewrite: the model rejected this posting, so it must never be starred for an automatic
+    # application (gold_star blocks reasons that start "Review:").
+    reason = result.get("reason") or ""
+    if not reason.startswith("Review:"):
+        result["reason"] = f"Review: tracker listing the model rejected ({reason})" if reason else \
+            "Review: tracker listing the model rejected"
     return result

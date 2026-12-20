@@ -184,6 +184,46 @@ def _starred_companies() -> set:
     return {_norm_company(name) for name in _load()["companies"]}
 
 
+_trading = None
+
+
+def _trading_rule() -> dict:
+    """The `trading` block of star_rules.json, compiled once."""
+    global _trading
+    if _trading is None:
+        t = _load()["trading"]
+        _trading = {
+            "firms": {_norm_company(f) for f in t["firms"]},
+            "eng": re.compile(t["engineering_title"], re.I),
+            "excluded": re.compile(t["excluded_title"], re.I),
+            "blocking": re.compile(t["blocking_caveat"], re.I),
+            "allowed": re.compile(t["allowed_caveat"], re.I),
+        }
+    return _trading
+
+
+def _trading_software_role(job: dict) -> bool:
+    """A software job at a trading firm (Zach, 2026-12-18: always a gold star,
+    a caveat included, unless the caveat is about eligibility or a deterministic
+    rule rewrote the verdict). See the `trading` block of star_rules.json."""
+    t = _trading_rule()
+    company = job.get("company") or ""
+    if re.match(r"\W*the\s+citadel\b", company, re.I):
+        return False        # The Citadel, the military college
+    if _norm_company(company) not in t["firms"]:
+        return False
+    title = job.get("title") or ""
+    if not t["eng"].search(title) or t["excluded"].search(title):
+        return False
+    if job.get("tier") == "APPLY":
+        return True
+    # Fail closed: a caveat stars only when its reason is a skills, stack or domain
+    # reservation and says nothing about eligibility. No reason fetched, or a reason
+    # that is neither, never stars.
+    reason = job.get("reason") or ""
+    return bool(t["allowed"].search(reason)) and not t["blocking"].search(reason)
+
+
 def _first_unit(text):
     """Which pay unit this text states, or None -- the one written FIRST.
 
@@ -352,8 +392,8 @@ def star_reasons(job: dict) -> list:
 
     Reasons rather than a bool so the UI and the push can say WHY, which is the
     difference between a badge someone trusts and one they learn to ignore.
-    Order is stable (company, salary, mobile) so the parity fixture can compare
-    lists directly.
+    Order is stable (company, salary, mobile, trading) so the parity fixture
+    can compare lists directly.
     """
     # TWO gates, both checked before any signal, so no signal can survive them
     # and short-circuiting makes the ordering impossible to break by accident.
@@ -364,9 +404,13 @@ def star_reasons(job: dict) -> list:
     #    reservation -- that is what the tier MEANS -- so it is a strange
     #    candidate for an hour of tailoring. Reserving the star for clean fits
     #    is also what keeps it scarce: company matching alone was marking 15.8%
-    #    of the review queue.
+    #    of the review queue. The one exception is a software job at a trading
+    #    firm (Zach, 2026-12-18), which stars as a caveat too; see
+    #    _trading_software_role.
     if job.get("is_easy_apply"):
         return []
+    if job.get("tier") == "APPLY_CAVEAT":
+        return ["trading"] if _trading_software_role(job) else []
     if job.get("tier") != "APPLY":
         return []
 
@@ -378,6 +422,8 @@ def star_reasons(job: dict) -> list:
     if (job.get("suggested_resume") == "Mobile"
             or _MOBILE_TITLE.search(job.get("title") or "")):
         reasons.append("mobile")
+    if _trading_software_role(job):
+        reasons.append("trading")
     return reasons
 
 
@@ -385,10 +431,63 @@ def is_starred(job: dict) -> bool:
     return bool(star_reasons(job))
 
 
+# Words a purely technical caveat is made of: languages, stack and domain terms, and the plain words that join
+# them ("Strong C++ systems work, but no game projects or prior C++ depth"). A reason with any other word
+# ("must", "eligible", "MBA", "not", a place, a date, a number) is not purely technical.
+_TECH_CAVEAT_WORDS = set("""
+c c++ c# .net net java rust go golang kotlin scala ocaml haskell python typescript javascript sql linux kdb q cuda
+swift ios android react node nodejs web mobile desktop winforms wpf embedded kernel networking network programming
+systems system stack frameworks framework language languages low latency low-latency performance hft high frequency
+high-frequency trading game games graphics projects project depth experience background overlap heavy strong prior
+limited exposure familiarity skills skill work development engineering distributed multithreaded multithreading
+concurrency concurrent data structures algorithms optimization production infrastructure backend frontend full
+cloud aws gpu memory compilers compiler tooling testing debugging
+no but or and with in of the a an on for is are his has have lacks lacking little some minimal required preferred
+plus emphasis focus focused heavy-weight deep solid hands-on
+""".split())
+
+
+def _purely_technical_caveat(reason: str) -> bool:
+    """Is a caveat affirmatively about skills, stack or domain and nothing else? Fail closed: a reason with any word
+    outside _TECH_CAVEAT_WORDS, a blocking phrase, or no technical term at all is not."""
+    reason = (reason or "").strip()
+    if not reason:
+        return False
+    t = _trading_rule()
+    if t["blocking"].search(reason) or not t["allowed"].search(reason):
+        return False
+    words = re.findall(r"[a-z][a-z0-9+#.\-]*|\.net|[+&]", reason.lower().replace("/", " "))
+    if not words:
+        return False
+    for w in words:
+        w = w.rstrip(".-")
+        if not w or w in ("+", "&"):
+            continue
+        parts = [w] if w in _TECH_CAVEAT_WORDS else [x for x in w.split("-") if x]
+        if not parts or any(x not in _TECH_CAVEAT_WORDS for x in parts):
+            return False
+    return True
+
+
+def auto_apply_ok(job: dict) -> bool:
+    """May the apply agent run this starred job unattended? Final automation review (2026-12-18): a star alone is
+    not permission. An ordinary starred APPLY row is, as before. A caveat row (only trading-firm software roles
+    star as caveats) keeps its star, so it is shown and notified, but runs unattended only when its caveat is
+    purely technical (_purely_technical_caveat). Anything else waits for Zach."""
+    if not is_starred(job):
+        return False
+    if job.get("tier") == "APPLY":
+        return True
+    if job.get("tier") == "APPLY_CAVEAT":
+        return _purely_technical_caveat(job.get("reason") or "")
+    return False
+
+
 _REASON_LABEL = {
     "company": "top-tier company",
     "salary": "high stated pay",
     "mobile": "mobile role - your App Store app is the differentiator",
+    "trading": "software role at a trading firm",
 }
 
 

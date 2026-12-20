@@ -22,7 +22,7 @@ import rules from './star_rules.json'
  * and both assert every `cases` entry in star_rules.json — the phone and the
  * dashboard must not disagree about what is starred. */
 
-export type StarReason = 'company' | 'salary' | 'mobile'
+export type StarReason = 'company' | 'salary' | 'mobile' | 'trading'
 
 /* Mirrors scraper/db.py norm_company. Keeps "Regions" and "Regions Bank" from
  * being two different employers, and stops "Applebee's" inheriting Apple's star. */
@@ -45,6 +45,29 @@ function normCompany(raw: string | null | undefined): string {
 }
 
 const STARRED_COMPANIES = new Set(rules.companies.map(normCompany))
+
+// A software job at a trading firm (Zach, 2026-12-18): always a gold star, a
+// caveat included, unless the caveat is about eligibility or a deterministic
+// rule rewrote the verdict. See the `trading` block of star_rules.json.
+const TRADING_FIRMS = new Set(rules.trading.firms.map(normCompany))
+const TRADING_ENG = new RegExp(rules.trading.engineering_title, 'i')
+const TRADING_EXCLUDED = new RegExp(rules.trading.excluded_title, 'i')
+const TRADING_BLOCKING = new RegExp(rules.trading.blocking_caveat, 'i')
+const TRADING_ALLOWED = new RegExp(rules.trading.allowed_caveat, 'i')
+
+function tradingSoftwareRole(job: Job): boolean {
+  // The Citadel, the military college
+  if (/^\W*the\s+citadel\b/i.test(job.company ?? '')) return false
+  if (!TRADING_FIRMS.has(normCompany(job.company))) return false
+  const title = job.title ?? ''
+  if (!TRADING_ENG.test(title) || TRADING_EXCLUDED.test(title)) return false
+  if (job.tier === 'APPLY') return true
+  // Fail closed: a caveat stars only when its reason is a skills, stack or domain
+  // reservation and says nothing about eligibility. No reason fetched, or a reason
+  // that is neither, never stars.
+  const reason = job.reason ?? ''
+  return TRADING_ALLOWED.test(reason) && !TRADING_BLOCKING.test(reason)
+}
 
 const MOBILE_TITLE = /\b(ios|swift|swiftui|android|mobile|react native)\b/i
 // Mirror of scraper/gold_star.py. Both sides assert every `cases` entry in
@@ -309,14 +332,17 @@ function computeStarReasons(job: Job): StarReason[] {
   // 2. APPLY only, never APPLY_CAVEAT. A caveat job already carries a known
   //    reservation -- that is what the tier MEANS -- so it is a strange
   //    candidate for an hour of tailoring, and reserving the star for clean
-  //    fits is what keeps it scarce.
+  //    fits is what keeps it scarce. The one exception is a software job at a
+  //    trading firm, which stars as a caveat too (tradingSoftwareRole).
   if (job.is_easy_apply) return []
+  if (job.tier === 'APPLY_CAVEAT') return tradingSoftwareRole(job) ? ['trading'] : []
   if (job.tier !== 'APPLY') return []
 
   const out: StarReason[] = []
   if (STARRED_COMPANIES.has(normCompany(job.company))) out.push('company')
   if (salaryClearsBar(job.salary)) out.push('salary')
   if (job.suggested_resume === 'Mobile' || MOBILE_TITLE.test(job.title ?? '')) out.push('mobile')
+  if (tradingSoftwareRole(job)) out.push('trading')
   return out
 }
 
@@ -343,6 +369,7 @@ export const REASON_LABEL: Record<StarReason, string> = {
   company: 'Top-tier company',
   salary: 'High stated pay',
   mobile: 'Mobile role — your App Store app is the differentiator',
+  trading: 'Software role at a trading firm',
 }
 
 export type StarFilter = 'all' | 'starred'
