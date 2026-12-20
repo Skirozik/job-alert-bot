@@ -1,0 +1,167 @@
+name: Failure Alerts
+
+# Push the owner at once when something breaks (owner's request, 2026-12-20: "if a failure does happen, I want a
+# report back to me as soon as possible"):
+#   - any workflow below fails, times out or cannot start (first failure of a streak, then every 10th in a row)
+#   - a dashboard deploy fails (Vercel's commit status)
+#   - the apply agent's PC stops checking in: its watchdog writes bot_state agent_watchdog_heartbeat every few
+#     minutes, and a heartbeat older than 20 minutes means the PC, PM2 or the watchdog is down
+# Pushes go to the NTFY_TOPIC channel the job alerts already use, titled "Job bot problem: ...".
+
+on:
+  workflow_run:
+    workflows:
+      - Apple and Google Alert Drill
+      - Off-Season Tracker Backfill
+      - Coverage Audit
+      - Job Digest Email
+      - Maintenance (manual)
+      - Reclassify Recovered Descriptions
+      - Resolve duplicate clusters
+      - Job Scraper
+      - Job Scraper (User A)
+      - Job Scraper (User B)
+      - Job Scraper (User C)
+      - Scraper Tests
+      - ATS Fast-Path Watcher
+      - GitHub Tracker Fast-Path Watcher
+      - LinkedIn Fast-Path Watcher
+    types: [completed]
+  status:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Send one test alert'
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  statuses: read
+
+concurrency:
+  group: failure-alerts-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  workflow-failed:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      contains(fromJSON('["failure","timed_out","startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Push the failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          REPO: ${{ github.repository }}
+          WF_ID: ${{ github.event.workflow_run.workflow_id }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WF_NAME: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          # How many failures in a row, this one included (most recent completed runs of this workflow).
+          streak=$(gh api "repos/$REPO/actions/workflows/$WF_ID/runs?status=completed&branch=$BRANCH&per_page=30" \
+            --jq '[.workflow_runs[] | .conclusion] | (index(map(select(. != "failure" and . != "timed_out" and . != "startup_failure"))[0]) // length)' \
+            2>/dev/null || echo 1)
+          [ -z "$streak" ] || [ "$streak" = "null" ] && streak=1
+          if [ "$streak" -gt 1 ] && [ $((streak % 10)) -ne 0 ]; then
+            echo "failure $streak in a row; already reported"; exit 0
+          fi
+          failed=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" \
+            --jq '[.jobs[] | select(.conclusion=="failure" or .conclusion=="timed_out") | .name + " (step: " + ((.steps // []) | map(select(.conclusion=="failure")) | (.[0].name // "?")) + ")"] | join("; ")' \
+            2>/dev/null || echo "?")
+          title="Job bot problem: $WF_NAME $CONCLUSION"
+          [ "$streak" -gt 1 ] && title="$title ($streak in a row)"
+          body="Workflow: $WF_NAME
+          Result: $CONCLUSION
+          Failed: ${failed:-?}
+          Logs: $RUN_URL"
+          curl -fsS -H "Title: $title" -H "Priority: high" -H "Tags: rotating_light" -H "Click: $RUN_URL" \
+            -d "$body" "https://ntfy.sh/$NTFY_TOPIC" > /dev/null
+          echo "pushed: $title"
+
+  deploy-failed:
+    if: >-
+      github.event_name == 'status' &&
+      startsWith(github.event.context, 'Vercel') &&
+      (github.event.state == 'failure' || github.event.state == 'error')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Push the failed deploy
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          CONTEXT: ${{ github.event.context }}
+          STATE: ${{ github.event.state }}
+          DESC: ${{ github.event.description }}
+          URL: ${{ github.event.target_url }}
+          SHA: ${{ github.event.sha }}
+        run: |
+          set -euo pipefail
+          curl -fsS -H "Title: Job bot problem: dashboard deploy $STATE" -H "Priority: high" -H "Tags: rotating_light" \
+            -H "Click: ${URL:-https://vercel.com}" \
+            -d "$CONTEXT: $STATE on commit ${SHA:0:7}. ${DESC} ${URL}" "https://ntfy.sh/$NTFY_TOPIC" > /dev/null
+          echo "pushed"
+
+  pc-heartbeat:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the apply agent PC's heartbeat
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TEST: ${{ inputs.test }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          from datetime import datetime, timezone
+          url, key, topic = os.environ["SUPABASE_URL"].rstrip("/"), os.environ["SUPABASE_SERVICE_KEY"], os.environ["NTFY_TOPIC"]
+          H = {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+          def get(k):
+              req = urllib.request.Request(f"{url}/rest/v1/bot_state?select=value&key=eq.{k}", headers=H)
+              rows = json.loads(urllib.request.urlopen(req, timeout=20).read())
+              return rows[0]["value"] if rows else None
+
+          def put(k, v):
+              req = urllib.request.Request(f"{url}/rest/v1/bot_state?on_conflict=key", method="POST",
+                                           data=json.dumps([{"key": k, "value": v}]).encode(),
+                                           headers=dict(H, Prefer="resolution=merge-duplicates"))
+              urllib.request.urlopen(req, timeout=20).read()
+
+          def push(title, body, prio="high", tags="rotating_light"):
+              req = urllib.request.Request(f"https://ntfy.sh/{topic}", data=body.encode(), method="POST",
+                                           headers={"Title": title, "Priority": prio, "Tags": tags})
+              urllib.request.urlopen(req, timeout=20).read()
+
+          if os.environ.get("TEST") == "true":
+              push("Job bot problem: test alert", "Failure alerts are on: failed workflows, failed dashboard deploys "
+                   "and a silent apply-agent PC will be reported here.", "default", "white_check_mark")
+              raise SystemExit(0)
+          raw = get("agent_watchdog_heartbeat")
+          if raw is None:
+              print("no heartbeat yet"); raise SystemExit(0)
+          at = datetime.fromisoformat(json.loads(raw)["at"].replace("Z", "+00:00"))
+          age = (datetime.now(timezone.utc) - at).total_seconds() / 60
+          alerted = get("agent_watchdog_offline_alerted")
+          print(f"heartbeat {age:.0f} min old; alerted={bool(alerted)}")
+          if age > 20 and not alerted:
+              push("Job bot problem: apply agent PC is silent",
+                   f"The PC's watchdog last checked in {age:.0f} minutes ago ({at:%Y-%m-%d %H:%M} UTC). The PC may be "
+                   "off, asleep, offline, or PM2 stopped. No applications run until it is back.")
+              put("agent_watchdog_offline_alerted", at.isoformat())
+          elif age <= 20 and alerted:
+              push("Job bot recovered: apply agent PC is back", f"Heartbeat {age:.0f} minutes old.", "default",
+                   "white_check_mark")
+              put("agent_watchdog_offline_alerted", "")
+          PY
